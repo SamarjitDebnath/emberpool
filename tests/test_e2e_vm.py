@@ -105,7 +105,9 @@ def engine_config(test_prefix: str):
         pytest.skip(f"no jailer in {fc_dir}")
     base = Path(tempfile.mkdtemp(prefix=f"{test_prefix}-", dir="/tmp"))
     os.chmod(base, 0o755)
-    socks_before = set(Path("/tmp").glob("fc-*.sock"))
+    # Only this test's own sockets: other sessions share /tmp on the same host.
+    sock_glob = f"fc-{test_prefix}-*.sock"
+    socks_before = set(Path("/tmp").glob(sock_glob))
     cfg = FirecrackerConfig(
         jailer=JailerConfig(
             jailer_bin=jailer,
@@ -132,7 +134,7 @@ def engine_config(test_prefix: str):
         shutil.rmtree(base, ignore_errors=True)
         with contextlib.suppress(OSError):
             os.rmdir(CGROUP_ROOT / test_prefix)
-        new_socks = set(Path("/tmp").glob("fc-*.sock")) - socks_before
+        new_socks = set(Path("/tmp").glob(sock_glob)) - socks_before
         for sock in new_socks:
             sock.unlink(missing_ok=True)
         assert not stray, f"VMM processes left running: {stray}"
