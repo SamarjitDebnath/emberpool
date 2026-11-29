@@ -1,6 +1,7 @@
 name: Deploy site
 
 # Publishes web/ to GitHub Pages on every push to main that touches it.
+# This is the only workflow that deploys Pages.
 # Requires repository Settings > Pages > Source set to "GitHub Actions" (done).
 on:
   push:
