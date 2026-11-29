@@ -78,6 +78,10 @@ MAX_TRACE_EVENTS = 100_000
 # the guest agent did not reply properly.
 NO_RESULT_EXIT_CODE = -1
 
+# Result.error values, written by the host only (never guest text).
+ERROR_TIMEOUT = "timeout"  # the host killed the VM at the deadline
+ERROR_AGENT = "agent"  # the exec channel failed or the reply was not a result
+
 # Bounds on each lifecycle call (rule 13). Generous: they only stop a hang.
 _BUILD_TIMEOUT = 600.0
 _STEP_TIMEOUT = 120.0
@@ -216,7 +220,9 @@ class Sandbox:
 
         trace = pool._trace_of(vm)
         if timed_out:
-            return Result("", "", NO_RESULT_EXIT_CODE, True, trace, vm.file_changes)
+            return Result(
+                "", "", NO_RESULT_EXIT_CODE, True, trace, vm.file_changes, ERROR_TIMEOUT
+            )
         if agent_failed or not isinstance(reply, ExecResult):
             return Result(
                 "",
@@ -225,6 +231,7 @@ class Sandbox:
                 False,
                 trace,
                 vm.file_changes,
+                ERROR_AGENT,
             )
         return Result(reply.stdout, reply.stderr, reply.exit_code, False, trace, vm.file_changes)
 

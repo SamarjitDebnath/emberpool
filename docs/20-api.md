@@ -50,6 +50,7 @@ async def main() -> None:
         print(result.stdout)       # "2\n"   reported by the guest
         print(result.exit_code)    # 0       reported by the guest
         print(result.timed_out)    # False   recorded by the host
+        print(result.error)        # None    recorded by the host
 
 asyncio.run(main())
 ```
@@ -106,12 +107,14 @@ async with pool.checkout(timeout=30) as sandbox:
 async def run_python(code: str) -> str:
     """Tool handler: run untrusted code and return what it printed."""
     result = await pool.run(code, timeout=30)
-    if result.timed_out:
+    if result.error == "timeout":
         return "error: timed out"
+    if result.error == "agent":
+        return "error: the sandbox did not return a result"
     return result.stdout + result.stderr
 ```
 
-Treat `stdout`, `stderr` and `exit_code` as untrusted: code in the sandbox can forge them. `timed_out` and `trace` are recorded by the host.
+Treat `stdout`, `stderr` and `exit_code` as untrusted: code in the sandbox can forge them. `timed_out`, `error` and `trace` are recorded by the host.
 
 ### Handle errors
 
@@ -121,6 +124,8 @@ from emberpool import IsolationError, SandboxPool
 try:
     async with SandboxPool(size=2) as pool:
         result = await pool.run(code, timeout=30)
+        if result.error is not None:   # "timeout" or "agent": no guest result, exit_code is -1
+            print("no result:", result.error)
 except ValueError as e:        # bad arguments or Settings (raised before anything is created)
     print("configuration:", e)
 except IsolationError as e:    # the host could not isolate a sandbox; nothing ran unconfined
@@ -149,7 +154,7 @@ Creating a pool builds the template VM (boot once, snapshot), then restores `siz
 **When the pool is empty**, `run` waits for a replacement VM. `timeout` is one deadline that covers both the wait and the run:
 
 - If no VM becomes idle before the deadline, `run` raises `TimeoutError` and no code ran. The message names the last restore error, if any.
-- If the deadline passes while code is running, the host kills the VM and the `Result` has the timeout flag set.
+- If the deadline passes while code is running, the host kills the VM and the `Result` has `timed_out` set and `error` `"timeout"`.
 
 A failed replacement restore is retried in the background with backoff; it never blocks other runs or restores. Callers waiting on an empty pool are served in arrival order.
 
@@ -159,7 +164,7 @@ A failed replacement restore is retried in the background with backoff; it never
 
 **Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
 
-**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run also has `exit_code` `-1`. If the host cannot produce a complete trace (the event stream failed, or the VM exceeded the per-run event cap), `run` raises instead of returning a partial trace. Calling `run` after the pool has closed raises `RuntimeError`.
+**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host cannot produce a complete trace (the event stream failed, or the VM exceeded the per-run event cap), `run` raises instead of returning a partial trace. Calling `run` after the pool has closed raises `RuntimeError`.
 
 File transfer (a `files` argument) is planned for v0.2.
 
@@ -197,7 +202,8 @@ async with SandboxPool(size=2, settings=settings) as pool:
 | `stdout`, `stderr` | Output of the run | Reported by the guest; code can forge it |
 | `exit_code` | Exit status | Reported by the guest; code can forge it |
 | `trace` | DNS queries and connection verdicts, in order | Recorded on the host; complete |
-| timeout flag | Whether the host killed the run | Recorded on the host |
+| `timed_out` | Whether the host killed the run at the deadline | Recorded on the host |
+| `error` | `None` if the guest returned a result; otherwise `"timeout"` (the host killed the VM at the deadline) or `"agent"` (the exec channel failed: refused, short read, bad or oversized frame, agent died). Then `exit_code` is `-1`. Never guest text | Recorded on the host |
 | file changes | Files that differ after the run | Advisory; end state only |
 
 Treat the host-recorded fields as evidence and the guest-reported fields as a convenience.

@@ -133,3 +133,9 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Decision:** The trace is returned in `Result.trace` only. v0.1 writes no `trace.json`.
 **Why:** The caller decides where evidence is kept. A file would need a location and a retention policy that v0.1 does not have.
 **Rejected:** Writing `trace.json` per run into the pool's work folder.
+
+## Host-recorded error in Result
+**Date:** 2026-11-29
+**Decision:** `Result` gains a last field, `error: str | None = None`. `None` means the guest returned a result; otherwise it is a fixed host-written reason: `"timeout"` when the host killed the VM at the deadline, `"agent"` when the exec channel failed. `exit_code` stays `-1` in both cases.
+**Why:** A timeout or a dead agent showed only as `exit_code -1`, which guest code can also produce. The reason comes from what the host observed, so guest code cannot forge it. A defaulted last field keeps existing code working.
+**Rejected:** Reusing `exit_code` or `stderr` for the reason: both are guest-controlled. Raising an exception: it would drop the host trace, which is most useful exactly when a run fails.
