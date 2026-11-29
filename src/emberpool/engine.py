@@ -90,6 +90,12 @@ class NetPolicy(Protocol):
         nothing is left behind and the exception propagates."""
         ...
 
+    async def drain(self, handle: NetHandle) -> None:
+        """Return once every network event for this VM has been emitted to
+        events(). Called after the VM is killed and before its trace is
+        collected. Bounded; idempotent."""
+        ...
+
     async def teardown(self, handle: NetHandle) -> None:
         """Remove the namespace, veth and allow set. Idempotent."""
         ...

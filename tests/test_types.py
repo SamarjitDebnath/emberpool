@@ -226,3 +226,24 @@ def test_result_is_frozen():
     r = Result("", "", -1, True, Trace(), (), "timeout")
     with pytest.raises(AttributeError):
         r.error = None  # type: ignore[misc]
+
+
+def test_trace_complete_flag_round_trips():
+    t = Trace(events=(), complete=False)
+    assert Trace.from_json(t.to_json()).complete is False
+    assert Trace().complete is True
+    # Written before the field existed: complete.
+    assert Trace.from_json('{"schema_version":1,"events":[]}').complete is True
+    for bad in ('"yes"', "1", "null"):
+        with pytest.raises(ValueError):
+            Trace.from_json('{"schema_version":1,"events":[],"complete":%s}' % bad)
+    with pytest.raises(TypeError):
+        Trace(complete=1)  # type: ignore[arg-type]
+
+
+def test_template_scratch_path_is_optional(tmp_path):
+    from emberpool._types import Template
+
+    t = Template(tmp_path / "s", tmp_path / "m", tmp_path / "r")
+    assert t.scratch_path is None
+    assert Template(tmp_path / "s", tmp_path / "m", tmp_path / "r", tmp_path / "x").scratch_path == tmp_path / "x"

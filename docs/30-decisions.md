@@ -145,3 +145,9 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Decision:** By default a sandbox has 1 vCPU, 512 MiB of memory, a 1 GiB sparse scratch drive, at most 256 processes for the run's code inside the guest, and a 30 s `timeout` for `run()`. The guest agent applies the process limit before exec with a guest pids cgroup (`pids.max` 256) and `RLIMIT_NPROC` 256; if it cannot, it does not run the code.
 **Why:** Sensible bounds for agent-generated code without the caller choosing each one. Guest code runs as root, and the kernel never applies `RLIMIT_NPROC` to uid 0, so a pids cgroup is what actually stops a fork bomb inside the guest. The process limit is a guest-side convenience; the host-enforced timeout remains the real bound.
 **Rejected:** `RLIMIT_NPROC` alone: a no-op for root. Running the code as an unprivileged guest user: changes what code can do in the guest, out of scope for v0.1. Relying on the VMM's host `pids.max`: it limits Firecracker's threads, not guest processes.
+
+## Mark incomplete traces instead of failing the run
+**Date:** 2026-11-29
+**Decision:** `Trace` gains `complete: bool` (added within schema version 1). When the host knows events may be missing, `run` returns the trace with `complete=False` instead of raising. Before collecting a trace, the pool calls `NetPolicy.drain`, which stops the resolver answering that VM and waits, bounded, for queries already in flight. `Template` gains an optional `scratch_path` so the engine no longer derives it from `state_path`.
+**Why:** Raising threw away the guest's result and the events that were recorded. A marked trace keeps both and still never passes a partial record off as complete. Draining closes the window where a late DNS answer was emitted after the trace was taken.
+**Rejected:** Raising on any incomplete trace (the previous behaviour); silently returning a partial trace.

@@ -32,6 +32,7 @@ The first pre-release. It runs end to end on an aarch64 development host under n
 
 - `Result` with `stdout`, `stderr`, `exit_code`, `timed_out`, `trace`, an advisory `file_changes` list read from the scratch drive without mounting it, and a host-recorded `error` field.
 - `IsolationError` is exported; every isolation step fails closed.
+- `Trace.complete` marks a trace the host knows may be missing events, instead of failing the run; the pool drains each VM's DNS queries before collecting its trace.
 
 ### Operations
 

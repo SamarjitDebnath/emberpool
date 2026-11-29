@@ -679,16 +679,17 @@ async def test_events_for_unknown_vms_are_ignored(parts):
     assert_clean(eng, net)
 
 
-async def test_trace_overflow_fails_closed(parts, monkeypatch):
+async def test_trace_overflow_is_marked_incomplete(parts, monkeypatch):
     eng, net, ex, _ = parts
     monkeypatch.setattr(pool_mod, "MAX_TRACE_EVENTS", 5)
     ex.events_per_run = 10
     async with make_pool(parts, size=1) as p:
-        with pytest.raises(IsolationError, match="incomplete"):
-            await p.run("flood", 5)
+        flooded = await p.run("flood", 5)
+        assert flooded.trace.complete is False
+        assert len(flooded.trace) <= 5
         ex.events_per_run = 1
         r = await p.run("ok", 5)
-        assert len(r.trace) == 2
+        assert len(r.trace) == 2 and r.trace.complete is True
     assert_clean(eng, net)
 
 
@@ -729,4 +730,20 @@ async def test_event_stream_ending_fails_closed(tmp_path, test_prefix):
     with pytest.raises(IsolationError):
         async with p:
             await p.run("x", 5)
+    assert_clean(eng, net)
+
+
+async def test_network_is_drained_after_kill_before_teardown(parts):
+    eng, net, ex, _ = parts
+    async with make_pool(parts, size=1) as p:
+        r = await p.run("x", 5)
+    vm_id = r.trace.events[0].vm_id if r.trace.events else None
+    used = [c for c in net.calls if c[0] in ("drain", "teardown")]
+    # Every VM that was set up is drained once, before it is torn down.
+    for name in {v for _, v in used}:
+        steps = [k for k, v in used if v == name]
+        assert steps == ["drain", "teardown"], (name, steps)
+    if vm_id is not None:
+        kills = [i for i, c in enumerate(eng.calls) if c == ("kill", vm_id)]
+        assert kills, "the VM was killed"
     assert_clean(eng, net)

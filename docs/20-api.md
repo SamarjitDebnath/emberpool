@@ -164,7 +164,7 @@ A failed replacement restore is retried in the background with backoff; it never
 
 **Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout=30.0)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
 
-**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host cannot produce a complete trace (the event stream failed, or the VM exceeded the per-run event cap), `run` raises instead of returning a partial trace. Calling `run` after the pool has closed raises `RuntimeError`.
+**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host knows the trace may be missing events (the VM exceeded the per-run event cap, the log reader lost records, or the trace could not be finished), `run` returns it with `trace.complete` set to `False`; check it before treating the trace as the full record. If the pool's event stream itself fails, `run` raises `IsolationError`. Calling `run` after the pool has closed raises `RuntimeError`.
 
 File transfer (a `files` argument) is planned for v0.2.
 
@@ -237,7 +237,9 @@ The trace is returned in `Result.trace`; v0.1 writes no trace file. `Result.trac
 | `dns` | time, queried name, answer (addresses) or `NXDOMAIN` |
 | `conn` | time, destination IP, port, protocol, resolved name if known, `allowed` or `dropped` |
 
-The schema is versioned; fields are only added within a major version.
+`trace.complete` is `True` when the host saw every event for the run, and `False` when it knows some may be missing; the JSON form carries it as `"complete"`. Before the trace is collected, the host waits for DNS queries the VM had in flight to be answered, so their events are included.
+
+The schema is versioned; fields are only added within a major version. A trace written before `complete` existed reads as complete.
 
 ## Behaviour callers can rely on
 

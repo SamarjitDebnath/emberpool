@@ -190,6 +190,8 @@ class Resolver:
         self._sock: socket.socket | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        # Queries being answered, per uplink index, so one VM can be drained.
+        self._client_tasks: dict[int, set[asyncio.Task[None]]] = {}
         self.port = 0
         self.ignored = 0  # datagrams from unknown sources or oversized
 
@@ -231,6 +233,18 @@ class Resolver:
         if client.index in self._clients:
             raise ValueError(f"uplink {client.index} already registered")
         self._clients[client.index] = client
+
+    async def drain(self, index: int, vm_id: str) -> bool:
+        """Stop answering uplink `index` for `vm_id` and wait, bounded by the
+        lookup and set-add timeouts, for the queries already being answered.
+        After it returns True every DNS event for that VM has been emitted.
+        Returns False if some query was still running at the deadline."""
+        self.unregister(index, vm_id)
+        tasks = set(self._client_tasks.get(index, ()))
+        if not tasks:
+            return True
+        _done, pending = await asyncio.wait(tasks, timeout=self._lookup_timeout + self._add_timeout + 2.0)
+        return not pending
 
     def unregister(self, index: int, vm_id: str) -> None:
         """Forget uplink `index` if it still belongs to `vm_id`. Idempotent."""
@@ -277,6 +291,9 @@ class Resolver:
             task = asyncio.get_running_loop().create_task(self._serve(data, addr, client))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+            per_vm = self._client_tasks.setdefault(client.index, set())
+            per_vm.add(task)
+            task.add_done_callback(per_vm.discard)
 
     async def _serve(self, data: bytes, addr: tuple[str, int], client: ResolverClient) -> None:
         try:

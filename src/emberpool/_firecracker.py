@@ -503,7 +503,9 @@ class FirecrackerEngine:
                 raise IsolationError(f"template build failed: {type(e).__name__}: {e}") from e
             raise
         await self._discard(vm_id)
-        return Template(outputs[_STATE_NAME], outputs[_MEM_NAME], outputs[_ROOTFS_NAME])
+        return Template(
+            outputs[_STATE_NAME], outputs[_MEM_NAME], outputs[_ROOTFS_NAME], outputs[SCRATCH_BASE_NAME]
+        )
 
     async def restore(self, template: Template, vm_id: str, netns: str) -> VMHandle:
         cfg = self.config
@@ -688,7 +690,7 @@ class FirecrackerEngine:
     def _check_template(self, template: Template) -> Path:
         if not isinstance(template, Template):
             raise TypeError("template must be a Template")
-        scratch_base = template.state_path.with_name(SCRATCH_BASE_NAME)
+        scratch_base = template.scratch_path or template.state_path.with_name(SCRATCH_BASE_NAME)
         dev = os.stat(self.config.jailer.chroot_base).st_dev
         for path in (template.state_path, template.mem_path, template.rootfs_path, scratch_base):
             st = _check_regular(path)

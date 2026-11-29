@@ -514,6 +514,13 @@ class HostNetPolicy:
             raise
         return handle
 
+    async def drain(self, handle: NetHandle) -> None:
+        """Return once every DNS event for this VM has been emitted: the
+        resolver stops answering it and finishes the queries already in
+        flight (bounded). Call after the VM is killed, before teardown."""
+        if not await self._resolver.drain(handle.index, handle.vm_id):
+            log.warning("vm %s: DNS queries still running at drain; events may be missing", handle.vm_id)
+
     async def teardown(self, handle: NetHandle) -> None:
         """Remove the VM's namespace, veth, allow set and rules. Idempotent and
         completes even if the caller is cancelled."""

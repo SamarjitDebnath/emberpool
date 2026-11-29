@@ -286,16 +286,23 @@ def _reject_constant(value: str) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class Trace:
-    """Host-observed network events for one VM, in time order."""
+    """Host-observed network events for one VM, in time order.
+
+    complete is False when the host knows events may be missing (the event
+    stream overflowed or lost records, or the trace could not be finished).
+    The events present are still all host-observed."""
 
     schema_version: int = TRACE_SCHEMA_VERSION
     events: tuple[Event, ...] = field(default=())
+    complete: bool = True
 
     def __post_init__(self) -> None:
         if self.schema_version != TRACE_SCHEMA_VERSION:
             raise ValueError(f"unsupported trace schema_version: {self.schema_version!r}")
         if not isinstance(self.events, tuple):
             raise TypeError("events must be a tuple")
+        if not isinstance(self.complete, bool):
+            raise TypeError("complete must be a bool")
         for e in self.events:
             if not isinstance(e, (DnsEvent, ConnEvent)):
                 raise TypeError(f"not a trace event: {e!r}")
@@ -307,7 +314,11 @@ class Trace:
         return len(self.events)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"schema_version": self.schema_version, "events": [e.to_dict() for e in self.events]}
+        return {
+            "schema_version": self.schema_version,
+            "complete": self.complete,
+            "events": [e.to_dict() for e in self.events],
+        }
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), allow_nan=False, separators=(",", ":"))
@@ -323,7 +334,11 @@ class Trace:
         events = data.get("events")
         if not isinstance(events, list):
             raise ValueError("trace events must be a list")
-        return cls(TRACE_SCHEMA_VERSION, tuple(_event_from_dict(e) for e in events))
+        # Added within schema version 1; traces written before it are complete.
+        complete = data.get("complete", True)
+        if not isinstance(complete, bool):
+            raise ValueError("trace complete must be true or false")
+        return cls(TRACE_SCHEMA_VERSION, tuple(_event_from_dict(e) for e in events), complete)
 
 
 # --------------------------------------------------------------------------
@@ -375,11 +390,16 @@ class Result:
 
 @dataclass(frozen=True, slots=True)
 class Template:
-    """A snapshot that clones are restored from."""
+    """A snapshot that clones are restored from.
+
+    scratch_path is the template's scratch drive as it was when the snapshot
+    was taken; every clone gets its own copy of it. None means the engine
+    finds it next to state_path (templates made before the field existed)."""
 
     state_path: Path
     mem_path: Path
     rootfs_path: Path
+    scratch_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)

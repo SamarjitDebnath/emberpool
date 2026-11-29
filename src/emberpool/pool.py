@@ -592,6 +592,9 @@ class SandboxPool:
                 ok, changes = await self._step("list_changes", vm, self._engine.list_changes(vm.handle))
                 if ok and isinstance(changes, tuple) and all(isinstance(c, str) for c in changes):
                     vm.file_changes = changes
+                if vm.net is not None:
+                    # The VM can send nothing more: wait for its last DNS events.
+                    await self._step("net drain", vm, self._net.drain(vm.net))
                 if vm.registered and self._tracer is not None:
                     # After kill, before net teardown: the VM can send nothing more.
                     _, vm.report = await self._step("trace finish", vm, self._tracer.finish(vm.vm_id))
@@ -649,18 +652,17 @@ class SandboxPool:
                     pass
 
     def _trace_of(self, vm: _VM) -> Trace:
-        """The VM's trace. Refuses to return one that is known incomplete."""
+        """The VM's trace. When the host knows events may be missing, the trace
+        is returned with complete=False rather than passed off as complete."""
         if self._tracer is not None:
             report = vm.report
-            if report is None:
-                raise IsolationError(f"vm {vm.vm_id}: no trace was recorded")
-            if report.complete is not True or not isinstance(report.trace, Trace):
-                raise IsolationError(f"vm {vm.vm_id}: the network trace is incomplete")
+            if report is None or not isinstance(report.trace, Trace):
+                log.warning("vm %s: no trace was recorded; returning an incomplete one", vm.vm_id)
+                return Trace(complete=False)
+            if report.complete is not True:
+                return Trace(events=report.trace.events, complete=False)
             return report.trace
         self._raise_if_broken()
         if vm.overflowed:
-            raise IsolationError(
-                f"vm {vm.vm_id} produced more than {MAX_TRACE_EVENTS} network events; "
-                "the trace is incomplete"
-            )
+            return Trace(events=tuple(vm.events), complete=False)
         return Trace(events=tuple(vm.events))

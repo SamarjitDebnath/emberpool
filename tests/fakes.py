@@ -156,6 +156,9 @@ class FakeNetPolicy:
         self.policies[vm_id] = policy
         return handle
 
+    async def drain(self, handle: NetHandle) -> None:
+        self.calls.append(("drain", handle.vm_id))
+
     async def teardown(self, handle: NetHandle) -> None:
         self.calls.append(("teardown", handle.vm_id))
         self.handles.pop(handle.vm_id, None)

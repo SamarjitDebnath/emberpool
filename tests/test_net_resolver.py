@@ -349,3 +349,53 @@ async def test_dnspython_lookup_times_out() -> None:
         lookup = dnspython_lookup(["127.0.0.1"], port=silent.getsockname()[1], timeout=0.3)
         with pytest.raises(UpstreamError):
             await lookup("ok.example")
+
+
+async def test_drain_waits_for_queries_in_flight() -> None:
+    gate = asyncio.Event()
+
+    async def slow(name: str) -> LookupResult:
+        await gate.wait()
+        return LookupResult(("93.184.215.14",), 60)
+
+    events: list[DnsEvent] = []
+    added: list[tuple[str, ...]] = []
+
+    async def add(ips: tuple[str, ...]) -> None:
+        added.append(ips)
+
+    res = Resolver(events.append, lookup=slow)
+    client = ResolverClient("vm1", 7, ifindex=42, allow=frozenset({"ok.example"}), add_ips=add)
+    res.register(client)
+    # Stand in for _on_readable: a query is being answered for uplink 7.
+    task = asyncio.get_running_loop().create_task(res.answer(query("ok.example"), client))
+    res._client_tasks.setdefault(7, set()).add(task)
+    task.add_done_callback(res._client_tasks[7].discard)
+    drained = asyncio.create_task(res.drain(7, "vm1"))
+    await asyncio.sleep(0.05)
+    assert not drained.done() and events == []  # still waiting for the lookup
+    gate.set()
+    assert await drained is True
+    assert [e.name for e in events] == ["ok.example"]  # emitted before drain returned
+    assert res.identify("10.200.7.2", 42) is None  # no longer answered
+
+
+async def test_drain_is_bounded() -> None:
+    async def never(name: str) -> LookupResult:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    res = Resolver(lambda e: None, lookup=never, lookup_timeout=0.05, add_timeout=0.05)
+    client = ResolverClient("vm1", 7, ifindex=42, allow=frozenset({"ok.example"}), add_ips=SetRecorder())
+    res.register(client)
+    task = asyncio.get_running_loop().create_task(asyncio.Event().wait())
+    res._client_tasks.setdefault(7, set()).add(task)
+    try:
+        assert await res.drain(7, "vm1") is False
+    finally:
+        task.cancel()
+
+
+async def test_drain_with_nothing_in_flight() -> None:
+    res, client, _events, _rec, _up = make()
+    assert await res.drain(client.index, client.vm_id) is True

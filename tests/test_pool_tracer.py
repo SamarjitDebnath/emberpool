@@ -206,25 +206,25 @@ async def test_pool_does_not_consume_net_events_itself(rig):
         await p.run("x", 5)
 
 
-async def test_incomplete_trace_fails_closed(rig):
+async def test_incomplete_trace_is_marked(rig):
     _order, _eng, _net, src, _tracer, _ex, _tmp = rig
     async with make(rig) as p:
         src.lost = 1  # the log overran: every open trace is now incomplete
-        with pytest.raises(IsolationError, match="incomplete"):
-            await p.run("x", 5)
+        r = await p.run("x", 5)
+        assert r.trace.complete is False
     assert_clean(rig)
 
 
-async def test_failed_finish_fails_closed(rig):
+async def test_failed_finish_gives_an_incomplete_trace(rig):
     _order, _eng, _net, _src, tracer, _ex, _tmp = rig
     async with make(rig) as p:
         tracer.fail_finish = True
-        with pytest.raises(IsolationError, match="no trace"):
-            await p.run("x", 5)
+        r = await p.run("x", 5)
+        assert r.trace.complete is False and len(r.trace) == 0
     assert_clean(rig)
 
 
-async def test_failed_kill_skips_finish_and_fails_closed(rig):
+async def test_failed_kill_skips_finish_and_marks_the_trace(rig):
     order, eng, _net, _src, _tracer, ex, _tmp = rig
 
     async def bad_kill(vm):  # type: ignore[no-untyped-def]
@@ -232,8 +232,8 @@ async def test_failed_kill_skips_finish_and_fails_closed(rig):
 
     async with make(rig) as p:
         eng.kill = bad_kill  # type: ignore[method-assign]
-        with pytest.raises(IsolationError, match="no trace"):
-            await p.run("x", 5)
+        r = await p.run("x", 5)
+        assert r.trace.complete is False
         used = ex.calls[0][0].parent.name
         assert "finish" not in steps_for(order, used)
         assert steps_for(order, used)[-2:] == ["forget", "teardown"]
