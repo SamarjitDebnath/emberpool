@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to emberpool are listed here, newest first.
+
+## Versioning
+
+emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
+
+## 0.1.0a1 (unreleased)
+
+The first pre-release. It runs end to end on an aarch64 development host under nested virtualization; it has not been run on bare metal.
+
+### Sandboxes
+
+- `SandboxPool` and `Sandbox`: an asyncio warm pool of Firecracker microVMs. A template VM is booted once and snapshotted when the guest agent is ready; sandboxes are restored from the snapshot, used for one run, and destroyed.
+- Firecracker always runs under the jailer: chroot, uid/gid drop, seccomp and per-VMM cgroups.
+- Each sandbox gets a fresh scratch drive as the overlay upper layer over one shared read-only root filesystem.
+- `Settings` for file paths, `vcpus` and `memory_mib`, with `EMBERPOOL_*` environment variables for any field left unset. VMM cgroup limits follow the guest shape.
+- The guest kernel must have VMGenID bound so restored clones reseed their random number generator; the pool refuses to start otherwise.
+- A guest agent (standard library only) on vsock, with a strict length-prefixed JSON protocol. Each run starts a fresh `python3` process.
+- The host enforces the run's timeout by killing the VM.
+
+### Network policy and trace
+
+- Default-deny egress. Each sandbox has its own network namespace with identical inside addressing.
+- A host DNS resolver answers only allowlisted names, gives `NXDOMAIN` to everything else without an upstream lookup, and fills a per-VM nftables allow set, so IP literals and unlisted names are dropped.
+- A host-recorded trace of every DNS query and connection verdict, with a versioned schema, returned in `Result.trace`. Guest output never enters it.
+- The pool refuses to start when another firewall, such as Docker's, would silently drop sandbox traffic.
+- The guest's IPv6 and multicast are off, so a deny run's trace has no background events.
+
+### Results and errors
+
+- `Result` with `stdout`, `stderr`, `exit_code`, `timed_out`, `trace`, an advisory `file_changes` list read from the scratch drive without mounting it, and a host-recorded `error` field.
+- `IsolationError` is exported; every isolation step fails closed.
+
+### Operations
+
+- A crash-recovery ledger: a pool records every host resource it creates, and the next start with the same prefix removes what a killed pool left behind, by exact name.
+- `make` targets for setup, checks, tests, a one-shot runner and a leftover check.
+- Package metadata for PyPI, a CI matrix for Python 3.12 to 3.15, and a tag-triggered release workflow using Trusted Publishing.
+- Documentation: scope and trust model, setup with a production checklist, API reference, decisions and engineering rules.

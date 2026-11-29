@@ -1,0 +1,99 @@
+name: Release
+
+# On a version tag (v0.1.0a1, ...): build the sdist and wheel, install the
+# wheel into a clean venv and smoke-test it, publish to TestPyPI, then PyPI.
+# Publishing uses Trusted Publishing (OIDC); there are no API tokens.
+# Before the first release, register this repository, this workflow file and
+# the environments `testpypi` and `pypi` as trusted publishers on TestPyPI and
+# PyPI, and create both environments under Settings > Environments.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Tag matches the project version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match project version $version"
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: uv build --out-dir dist
+
+      - name: Install the wheel into a clean venv and smoke-test it
+        run: |
+          smoke="$RUNNER_TEMP/smoke"
+          uv venv --python 3.12 "$smoke"
+          uv pip install --python "$smoke/bin/python" dist/*.whl
+          # Run outside the checkout so the source tree cannot shadow the wheel.
+          cd "$RUNNER_TEMP"
+          "$smoke/bin/python" -c "import emberpool"
+          if [ -x "$smoke/bin/emberpool" ]; then
+            "$smoke/bin/emberpool" --help
+          else
+            echo "::warning::this wheel has no emberpool command; skipped emberpool --help"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-testpypi:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/emberpool/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # A re-run of the same tag must not fail on files TestPyPI already has.
+          skip-existing: true
+
+  publish-pypi:
+    needs: publish-testpypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/emberpool/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

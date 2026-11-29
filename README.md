@@ -1,6 +1,6 @@
 # emberpool
 
-Fast, auditable Firecracker microVM sandboxes for AI agent code. Warm pool, own kernel, network audit trail.
+Firecracker microVM sandboxes for AI agent code, with deny-by-default egress and a host-side audit trail that the sandboxed code cannot alter.
 
 emberpool is a Python library that gives an AI agent a disposable Linux microVM for each piece of code it runs, and a host-recorded log of what that code tried to do over the network.
 
@@ -17,7 +17,7 @@ async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") 
         print(event)
 ```
 
-> **Status: pre-alpha.** v0.1 is implemented and runs end to end on an aarch64 development host. It has not been run on bare metal or released, and the API may still change. Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
+> **Status: pre-alpha (0.1.0a1).** v0.1 is implemented and runs end to end on an aarch64 development host under nested virtualization. It has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
 
 ## Why
 
@@ -57,14 +57,41 @@ Networking is deny-by-default. When you allowlist domain names, emberpool's own 
 
 ## Requirements
 
-- Linux with KVM (`/dev/kvm`), **aarch64**. Other architectures are not verified yet.
-- Firecracker v1.18.0 and its jailer.
-- A 6.1 guest kernel with device-tree VMGenID support, so restored clones get fresh randomness. See [setup](docs/10-setup.md) for how to check.
-- Python 3.12+ and [uv](https://docs.astral.sh/uv/).
-- `iproute2`, `nftables`, `e2fsprogs`, and Docker to build the guest image.
+Check these before installing:
+
 - **Root.** v0.1 must run as root: the jailer and per-sandbox networking need it. Each Firecracker process still drops privileges inside its jail.
+- **Linux with KVM** (`/dev/kvm`).
+- **aarch64.** It is the only architecture verified so far; others may work but are untested.
+
+The host also needs:
+
+- Firecracker v1.18.0 and its jailer.
+- A 6.1 guest kernel with device-tree VMGenID support, so restored clones get fresh randomness. See [setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md) for how to check.
+- Python 3.12 or newer; [uv](https://docs.astral.sh/uv/) for working from a checkout.
+- `iproute2`, `nftables`, `e2fsprogs`, and Docker to build the guest image.
 
 On a Mac, develop inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer). It works, but it is slow, and its timings mean nothing. To run `make` targets from the Mac, set `DEV_VM` in a `Makefile.local` file (git ignores it) to the command that runs its arguments inside that VM; targets that need Linux then re-run there automatically. See the top of the `Makefile`.
+
+## Install
+
+emberpool is a pre-release, so pip needs `--pre`:
+
+```bash
+pip install --pre emberpool
+# or, in a uv project:
+uv add --prerelease=allow emberpool
+```
+
+The package is only the library. The host also needs Firecracker, the guest kernel and the guest image described above; the quick start below sets them up from a checkout.
+
+## Tested on
+
+Only the configuration below has been tested. Anything not listed, including bare metal and x86_64, is untested.
+
+| Host | Virtualization | Host kernel | Firecracker | Guest kernel | Python | Tests run |
+|---|---|---|---|---|---|---|
+| Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
+| Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
 
 ## Quick start
 
@@ -81,7 +108,7 @@ make run CODE='import socket; socket.create_connection(("pypi.org", 443))' NETWO
 
 `make run` prints the guest's stdout, then the exit code, file changes and network trace on stderr.
 
-**Docker hosts:** Docker's firewall drops forwarded traffic, and emberpool refuses to start rather than run with networking it cannot vouch for. `make firewall-allow` adds the two accept rules it needs for the default `ep` prefix. This changes the host firewall; read [setup](docs/10-setup.md) first. The rules do not survive a reboot.
+**Docker hosts:** Docker's firewall drops forwarded traffic, and emberpool refuses to start rather than run with networking it cannot vouch for. `make firewall-allow` adds the two accept rules it needs for the default `ep` prefix. This changes the host firewall; read [setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md) first. The rules do not survive a reboot.
 
 ### Configuration
 
@@ -96,7 +123,7 @@ async with SandboxPool(size=2, settings=settings) as pool:
     ...
 ```
 
-Required: `EMBERPOOL_FIRECRACKER`, `EMBERPOOL_JAILER`, `EMBERPOOL_KERNEL`, `EMBERPOOL_ROOTFS`. Full table in the [API reference](docs/20-api.md).
+Required: `EMBERPOOL_FIRECRACKER`, `EMBERPOOL_JAILER`, `EMBERPOOL_KERNEL`, `EMBERPOOL_ROOTFS`. Full table in the [API reference](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md).
 
 ## Make targets
 
@@ -137,11 +164,11 @@ docs/                scope, setup, API, decisions, engineering rules
 
 ## Documentation
 
-- [Scope](docs/00-scope.md): what emberpool does and does not do, trust model, limitations
-- [Setup](docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](docs/10-setup.md#production-checklist)
-- [API](docs/20-api.md): `SandboxPool`, `Sandbox`, `Result`, `Settings`, trace format
-- [Decisions](docs/30-decisions.md): design choices and what was rejected
-- [Engineering rules](docs/40-rules.md): the safety rules every change follows
+- [Scope](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md): what emberpool does and does not do, trust model, limitations
+- [Setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#production-checklist)
+- [API](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md): `SandboxPool`, `Sandbox`, `Result`, `Settings`, trace format
+- [Decisions](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/30-decisions.md): design choices and what was rejected
+- [Engineering rules](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/40-rules.md): the safety rules every change follows
 
 ## Known limitations
 
@@ -153,8 +180,12 @@ docs/                scope, setup, API, decisions, engineering rules
 
 ## Contributing
 
-Read [docs/40-rules.md](docs/40-rules.md) before changing code. The guest is treated as hostile, isolation fails closed, host commands never go through a shell, and every resource has a teardown. A change that breaks a rule is wrong even if its tests pass. Run `make test-all` and `make leftovers` before sending a change.
+Read [docs/40-rules.md](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/40-rules.md) before changing code. The guest is treated as hostile, isolation fails closed, host commands never go through a shell, and every resource has a teardown. A change that breaks a rule is wrong even if its tests pass. Run `make test-all` and `make leftovers` before sending a change.
+
+## Security
+
+Report vulnerabilities privately; see the [security policy](https://github.com/SamarjitDebnath/emberpool/blob/main/SECURITY.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/SamarjitDebnath/emberpool/blob/main/LICENSE)
