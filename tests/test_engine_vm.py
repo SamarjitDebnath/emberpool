@@ -27,7 +27,15 @@ import pytest
 
 from emberpool import _firecracker as fcmod
 from emberpool._firecracker import SCRATCH_BASE_NAME, FirecrackerConfig, FirecrackerEngine
-from emberpool._jailer import CGROUP_ROOT, NETNS_DIR, JailerConfig
+from emberpool._jailer import (
+    CGROUP_ROOT,
+    CPU_PERIOD_US,
+    NETNS_DIR,
+    VMM_MEMORY_OVERHEAD_MIB,
+    VMM_PIDS_MAX,
+    JailerConfig,
+    vmm_cgroups,
+)
 from emberpool._names import new_vm_id
 from emberpool._protocol import decode_response, encode_request, read_frame
 from emberpool._types import (
@@ -382,6 +390,180 @@ async def test_cgroup_created_and_removed(env: Env, template: Template, nets: Na
         await engine.cleanup(vm)
     assert not cg.exists()
     assert_no_leftovers(env, engine, [vm.pid])
+
+
+# -- guest shape and VMM cgroup limits -------------------------------------------------
+
+SHAPED_VCPUS = 2
+SHAPED_MEM_MIB = 384
+MIB = 1024 * 1024
+
+
+def _shaped_config(env: Env) -> FirecrackerConfig:
+    """Two vCPUs, a non-default memory size, and the cgroup limits derived from them."""
+    jcfg = replace(env.config.jailer, cgroups=vmm_cgroups(SHAPED_VCPUS, SHAPED_MEM_MIB))
+    return replace(env.config, jailer=jcfg, vcpu_count=SHAPED_VCPUS, mem_size_mib=SHAPED_MEM_MIB)
+
+
+@pytest.fixture(scope="session")
+def shaped_template(env: Env) -> Template:
+    ns = Namespaces(env.prefix)
+    name = ns.make("tshp")
+    try:
+        engine = FirecrackerEngine(_shaped_config(env))
+        tmpl = asyncio.run(engine.build_template(env.base / "template-shaped", name))
+        assert engine.tracked() == []
+        return tmpl
+    finally:
+        ns.remove_all()
+
+
+def _cgroup(env: Env, vm_id: str) -> Path:
+    return CGROUP_ROOT / env.prefix / vm_id
+
+
+def _oom_kills(cg: Path) -> int:
+    for line in (cg / "memory.events").read_text().splitlines():
+        key, _, value = line.partition(" ")
+        if key == "oom_kill":
+            return int(value)
+    raise AssertionError("no oom_kill in memory.events")
+
+
+async def _wait_dead(pid: int, timeout: float) -> bool:
+    async with asyncio.timeout(timeout):
+        while os.path.exists(f"/proc/{pid}") and "zombie" not in _proc_state(pid):
+            await asyncio.sleep(0.1)
+    return True
+
+
+def _proc_state(pid: int) -> str:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("State:"):
+                return line
+    except OSError:
+        pass
+    return "zombie"
+
+
+# Allocates and touches memory in 16 MiB steps until stopped.
+_EAT_MEMORY = (
+    "chunks = []\n"
+    "while True:\n"
+    "    chunks.append(b'\\x01' * (16 << 20))\n"
+)
+
+
+async def test_restored_guest_has_configured_shape_and_cgroup_limits(
+    env: Env, shaped_template: Template, nets: Namespaces
+) -> None:
+    engine = FirecrackerEngine(_shaped_config(env))
+    vm = await engine.restore(shaped_template, vid(), nets.make("shp"))
+    cg = _cgroup(env, vm.vm_id)
+    try:
+        code = (
+            "import os\n"
+            "print(os.cpu_count())\n"
+            "print(next(l.split()[1] for l in open('/proc/meminfo') if l.startswith('MemTotal:')))\n"
+        )
+        result = await TestExec().run(vm.vsock_path, code, 30)
+        assert result.exit_code == 0, result.stderr
+        cpus, mem_kib = result.stdout.split()
+        assert int(cpus) == SHAPED_VCPUS
+        # MemTotal is the guest RAM less what the kernel reserves for itself.
+        assert SHAPED_MEM_MIB * 1024 * 0.8 < int(mem_kib) <= SHAPED_MEM_MIB * 1024
+        # The host-side limits, read from the host.
+        assert int((cg / "memory.max").read_text()) == (SHAPED_MEM_MIB + VMM_MEMORY_OVERHEAD_MIB) * MIB
+        assert (cg / "cpu.max").read_text().split() == [str(SHAPED_VCPUS * CPU_PERIOD_US), str(CPU_PERIOD_US)]
+        assert (cg / "pids.max").read_text().strip() == str(VMM_PIDS_MAX)
+        assert str(vm.pid) in (cg / "cgroup.procs").read_text().split()
+    finally:
+        await engine.cleanup(vm)
+    assert not cg.exists()
+    assert_no_leftovers(env, engine, [vm.pid])
+
+
+async def test_guest_exceeding_its_memory_is_contained_in_the_guest(
+    env: Env, shaped_template: Template, nets: Namespaces
+) -> None:
+    """With the derived limits, a guest that eats all its memory meets the
+    guest's own OOM killer; the VMM stays inside its cgroup limit."""
+    engine = FirecrackerEngine(_shaped_config(env))
+    vm = await engine.restore(shaped_template, vid(), nets.make("oomg"))
+    cg = _cgroup(env, vm.vm_id)
+    limit = int((cg / "memory.max").read_text())
+    try:
+        try:
+            result = await TestExec().run(vm.vsock_path, _EAT_MEMORY, 60)
+        except (OSError, EOFError, asyncio.IncompleteReadError, ValueError, TimeoutError):
+            result = None  # the guest OOM killer may take the agent too
+        assert result is None or result.exit_code != 0  # the run was killed in the guest
+        peak = cg / "memory.peak"
+        if peak.exists():
+            assert int(peak.read_text()) <= limit
+        assert _oom_kills(cg) == 0  # never needed the host's OOM killer
+        assert os.path.exists(f"/proc/{vm.pid}")  # the VMM survived
+    finally:
+        await engine.cleanup(vm)
+    assert not cg.exists()
+    assert_no_leftovers(env, engine, [vm.pid])
+
+
+async def test_vmm_over_its_memory_limit_is_killed_by_the_host(
+    env: Env, shaped_template: Template, nets: Namespaces
+) -> None:
+    """A memory.max below the guest's size: the host's cgroup OOM killer ends
+    the VMM, not the host, and teardown still releases everything."""
+    if any(line.strip() for line in Path("/proc/swaps").read_text().splitlines()[1:]):
+        pytest.skip("host has swap: the cgroup would swap instead of OOM-killing")
+    tight = (f"memory.max={160 * MIB}", f"pids.max={VMM_PIDS_MAX}")
+    cfg = _shaped_config(env)
+    engine = FirecrackerEngine(replace(cfg, jailer=replace(cfg.jailer, cgroups=tight)))
+    vm = await engine.restore(shaped_template, vid(), nets.make("oomh"))
+    cg = _cgroup(env, vm.vm_id)
+    try:
+        try:
+            await TestExec().run(vm.vsock_path, _EAT_MEMORY, 60)
+        except (OSError, EOFError, asyncio.IncompleteReadError, ValueError, TimeoutError):
+            pass
+        await _wait_dead(vm.pid, 30)
+        assert _oom_kills(cg) >= 1
+        # The host carries on: a fresh VM with the normal limits runs code.
+        other = FirecrackerEngine(cfg, exec_client=TestExec())
+        ok = await other.restore(shaped_template, vid(), nets.make("oomo"))
+        try:
+            result = await TestExec().run(ok.vsock_path, "print('alive')", 30)
+            assert (result.stdout, result.exit_code) == ("alive\n", 0)
+        finally:
+            await other.cleanup(ok)
+        assert other.tracked() == []
+    finally:
+        await engine.cleanup(vm)
+    assert not cg.exists()
+    assert_no_leftovers(env, engine, [vm.pid])
+
+
+@pytest.mark.parametrize(
+    "entry, match",
+    [
+        # The kernel rounds memory.max down to a page: the value read back
+        # differs from the one configured, so the VM must not run.
+        ("memory.max=1000001", "not in place"),
+        # A limit the kernel does not offer cannot be written.
+        ("memory.nosuchlimit=1", "exited"),
+    ],
+)
+async def test_restore_fails_closed_when_a_limit_is_not_applied(
+    env: Env, template: Template, nets: Namespaces, entry: str, match: str
+) -> None:
+    jcfg = replace(env.config.jailer, cgroups=("pids.max=64", entry))
+    engine = FirecrackerEngine(replace(env.config, jailer=jcfg))
+    vm_id = vid()
+    with pytest.raises(IsolationError, match=match):
+        await engine.restore(template, vm_id, nets.make("cgf"))
+    assert not _cgroup(env, vm_id).exists()
+    assert_no_leftovers(env, engine)
 
 
 # -- fail closed -------------------------------------------------------------------------

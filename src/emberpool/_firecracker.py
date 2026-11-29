@@ -44,6 +44,7 @@ from emberpool._jailer import (
     IN_JAIL_VSOCK,
     JailerConfig,
     JailLayout,
+    check_cgroup,
     create_jail,
     jailer_argv,
     netns_path,
@@ -465,6 +466,7 @@ class FirecrackerEngine:
             sock = layout.api_sock
             async with asyncio.timeout(cfg.api_timeout * 4):
                 await self._wait_api(vm)
+                self._check_cgroup(vm)
                 for method, path, body in self._boot_requests():
                     await _api_call(sock, method, path, body, cfg.api_timeout)
             await self._wait_agent(vm, cfg.boot_timeout)
@@ -531,6 +533,7 @@ class FirecrackerEngine:
             await self._spawn(vm)
             async with asyncio.timeout(cfg.restore_timeout):
                 await self._wait_api(vm)
+                self._check_cgroup(vm)
                 await _api_call(
                     layout.api_sock,
                     "PUT",
@@ -757,6 +760,15 @@ class FirecrackerEngine:
                         await writer.wait_closed()
                     return
             await asyncio.sleep(0.02)
+
+    def _check_cgroup(self, vm: _VM) -> None:
+        """Fail closed unless the VMM sits in its cgroup with every configured
+        limit in place. The jailer writes them before it starts Firecracker,
+        so they are checked once the API socket is up, before the guest runs."""
+        assert vm.proc is not None
+        problems = check_cgroup(self.config.jailer, vm.layout.vm_id, vm.proc.pid)
+        if problems:
+            raise IsolationError(f"cgroup limits for {vm.layout.vm_id} not in place: " + "; ".join(problems))
 
     async def _wait_agent(self, vm: _VM, timeout: float) -> None:
         """Wait until the guest agent accepts a vsock connection on VSOCK_PORT."""

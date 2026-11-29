@@ -41,6 +41,12 @@ __all__ = [
     "create_jail",
     "remove_jail",
     "remove_cgroup",
+    "VMM_MEMORY_OVERHEAD_MIB",
+    "VMM_PIDS_MAX",
+    "CPU_PERIOD_US",
+    "vmm_cgroups",
+    "cgroup_path",
+    "check_cgroup",
 ]
 
 NETNS_DIR = Path("/var/run/netns")
@@ -59,6 +65,16 @@ IN_JAIL_ROOTFS = "/rootfs.ext4"
 IN_JAIL_SCRATCH = "/scratch.ext4"
 IN_JAIL_STATE = "/snapshot.state"
 IN_JAIL_MEM = "/snapshot.mem"
+
+# Limits for the VMM's cgroup, derived from the guest's shape by vmm_cgroups().
+# The guest cannot use more memory than it was given, so memory.max is the
+# guest memory plus a fixed allowance for Firecracker itself (its own heap,
+# device buffers, KVM page tables). cpu.max gives the VMM one CPU per vCPU
+# per period; its I/O and API threads share that budget.
+VMM_MEMORY_OVERHEAD_MIB = 64
+VMM_PIDS_MAX = 64
+CPU_PERIOD_US = 100_000
+_MIB = 1024 * 1024
 
 _EXEC_NAME_RE = re.compile(r"[A-Za-z0-9._-]*firecracker[A-Za-z0-9._-]*")
 _CGROUP_RE = re.compile(r"[a-z]+\.[a-z_.]+=[A-Za-z0-9 ._-]{1,64}")
@@ -168,6 +184,56 @@ class JailLayout:
         return self.host(IN_JAIL_SCRATCH)
 
 
+def vmm_cgroups(vcpus: int, memory_mib: int) -> tuple[str, ...]:
+    """cgroup v2 entries for a VMM whose guest has `vcpus` and `memory_mib`.
+
+    memory.max: guest memory plus VMM_MEMORY_OVERHEAD_MIB, in bytes.
+    cpu.max:    `vcpus` CPUs' worth of time per CPU_PERIOD_US.
+    pids.max:   VMM_PIDS_MAX tasks (Firecracker uses one thread per vCPU and
+                a few more).
+    """
+    for name, value, hi in (("vcpus", vcpus, 32), ("memory_mib", memory_mib, 1 << 20)):
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= hi:
+            raise ValueError(f"{name} must be an int in 1..{hi}: {value!r}")
+    return (
+        f"memory.max={(memory_mib + VMM_MEMORY_OVERHEAD_MIB) * _MIB}",
+        f"cpu.max={vcpus * CPU_PERIOD_US} {CPU_PERIOD_US}",
+        f"pids.max={VMM_PIDS_MAX}",
+    )
+
+
+def cgroup_path(cfg: JailerConfig, vm_id: str) -> Path:
+    """Host path of the cgroup the jailer creates for `vm_id`."""
+    return CGROUP_ROOT / cfg.parent_cgroup / validate_vm_id(vm_id)
+
+
+def check_cgroup(cfg: JailerConfig, vm_id: str, pid: int) -> list[str]:
+    """Problems with the VM's cgroup, read from the host: every configured
+    limit must hold its value and `pid` must be a member. Empty means all is
+    as configured (or no cgroup is configured)."""
+    if not cfg.cgroups:
+        return []
+    path = cgroup_path(cfg, vm_id)
+    problems: list[str] = []
+    for entry in cfg.cgroups:
+        name, _, want = entry.partition("=")
+        try:
+            got = (path / name).read_text(encoding="ascii", errors="replace")[:256].strip()
+        except OSError as e:
+            problems.append(f"{name}: cannot read ({e.strerror})")
+            continue
+        if got != want.strip():
+            problems.append(f"{name} is {got!r}, expected {want!r}")
+    try:
+        procs = (path / "cgroup.procs").read_text(encoding="ascii", errors="replace").split()
+    except OSError as e:
+        problems.append(f"cgroup.procs: cannot read ({e.strerror})")
+    else:
+        if str(pid) not in procs:
+            problems.append(f"process {pid} is not in the cgroup")
+    return problems
+
+
 def netns_path(netns: str) -> Path:
     """Path the jailer joins for `netns`. The namespace must already exist."""
     return NETNS_DIR / validate_netns(netns)
@@ -227,7 +293,7 @@ def remove_cgroup(cfg: JailerConfig, vm_id: str) -> None:
     process must be gone. Idempotent."""
     if not cfg.cgroups:
         return
-    path = CGROUP_ROOT / cfg.parent_cgroup / validate_vm_id(vm_id)
+    path = cgroup_path(cfg, vm_id)
     try:
         os.rmdir(path)
     except FileNotFoundError:
