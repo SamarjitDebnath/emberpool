@@ -3,19 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#12100e">
 <title>emberpool: disposable microVMs for AI agent code</title>
 <meta name="description" content="A Python library that gives AI agents a disposable Firecracker microVM per run, from a warm pool, with a host-recorded network audit trail.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='18' r='10' fill='%23e8590c'/><circle cx='16' cy='18' r='4' fill='%23ffd8a8'/></svg>">
 <style>
+  /* Dark theme only. */
   :root {
-    --bg: #fcfbf9; --fg: #1d1b18; --muted: #6b655c; --line: #e7e2da;
-    --accent: #d9480f; --code-bg: #f3efe8; --card: #ffffff;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #141210; --fg: #ece7df; --muted: #a39b8f; --line: #2c2823;
-      --accent: #ff8a4c; --code-bg: #1e1b18; --card: #1a1815;
-    }
+    color-scheme: dark;
+    --bg: #12100e; --fg: #ece7df; --muted: #a39b8f; --line: #2c2823;
+    --accent: #ff8a4c; --on-accent: #1a0f08; --code-bg: #1c1916; --card: #191714;
   }
   * { box-sizing: border-box; }
   body {
@@ -36,7 +34,7 @@
     display: inline-block; margin: 0 10px 10px 0; padding: 9px 16px; border-radius: 8px;
     text-decoration: none; font-weight: 600; font-size: 15px;
   }
-  .primary { background: var(--accent); color: #fff; }
+  .primary { background: var(--accent); color: var(--on-accent); }
   .secondary { border: 1px solid var(--line); color: var(--fg); }
   h2 { font-size: 22px; margin: 56px 0 12px; letter-spacing: -.01em; }
   pre, code { font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
