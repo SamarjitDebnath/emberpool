@@ -137,7 +137,7 @@ docs/                scope, setup, API, decisions, engineering rules
 ## Documentation
 
 - [Scope](docs/00-scope.md): what emberpool does and does not do, trust model, limitations
-- [Setup](docs/10-setup.md): host, kernel, guest image, networking, firewall
+- [Setup](docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](docs/10-setup.md#production-checklist)
 - [API](docs/20-api.md): `SandboxPool`, `Sandbox`, `Result`, `Settings`, trace format
 - [Decisions](docs/30-decisions.md): design choices and what was rejected
 - [Engineering rules](docs/40-rules.md): the safety rules every change follows

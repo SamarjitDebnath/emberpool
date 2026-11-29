@@ -161,3 +161,64 @@ All sandboxes share one read-only `rootfs.ext4`. Each sandbox also gets a sparse
 ## Cleanup
 
 Firecracker API sockets are created as `/tmp/fc-*.sock`. Remove any left behind after a run that creates VMs, along with any leftover network namespaces and veth devices.
+
+## Production checklist
+
+emberpool is pre-alpha. It has run end to end only on an aarch64 development host inside a nested-virtualization VM, never on bare metal. Work through this list on the production machine before sending it real traffic, and treat any item you cannot tick as a blocker.
+
+### 1. Host
+
+- [ ] Linux with KVM: `/dev/kvm` exists. Bare metal, or a cloud instance type that exposes KVM (a metal instance, or one with nested virtualization enabled). Most ordinary cloud VMs do not.
+- [ ] Architecture checked. aarch64 is the only verified architecture. On x86_64, use an x86_64 guest kernel and image, and pass step 7 in full before going further.
+- [ ] cgroup v2 (the unified hierarchy) mounted at `/sys/fs/cgroup`. The jailer places each VM in a cgroup there.
+- [ ] A dedicated machine, or at least a dedicated pool: one emberpool pool per host. A second pool on the same host refuses to start.
+- [ ] Host kernel and packages kept patched. The VM boundary is only as strong as KVM and Firecracker on this host.
+
+### 2. Binaries and images
+
+- [ ] Firecracker and its jailer at the supported version (`make firecracker`).
+- [ ] A 6.1 guest kernel for this architecture with `CONFIG_VMGENID=y` and device-tree VMGenID support (see [Guest kernel](#3-guest-kernel)). emberpool refuses to start if the template VM does not have the `vmgenid` driver bound.
+- [ ] The guest image built with `make rootfs` (Alpine with Python and the emberpool agent), from the same emberpool version you install.
+- [ ] Host tools: `iproute2`, `nftables`, `e2fsprogs` (`debugfs`, `e2fsck`, `dumpe2fs`), `setpriv` and `cp`. `make check` lists anything missing.
+
+### 3. Library
+
+- [ ] Install a pinned version, not a moving branch: `uv add "git+https://github.com/SamarjitDebnath/emberpool@<tag-or-commit>"`.
+- [ ] Python 3.12 or newer.
+
+### 4. Configuration
+
+- [ ] `EMBERPOOL_FIRECRACKER`, `EMBERPOOL_JAILER`, `EMBERPOOL_KERNEL` and `EMBERPOOL_ROOTFS` set, or the same fields passed in `Settings` (see the [API](20-api.md#settings)).
+- [ ] `EMBERPOOL_JAIL_BASE` on a local filesystem with room for the template snapshot (guest memory size plus the root filesystem) and one sparse scratch drive per live VM.
+- [ ] `EMBERPOOL_JAIL_UID` and `EMBERPOOL_JAIL_GID` set to a user and group that exist for nothing else. Never 0.
+- [ ] `EMBERPOOL_PREFIX` left at `ep` unless something else on the host already uses `ep-` names.
+
+### 5. Networking and firewall
+
+- [ ] The address ranges are free on this host: `10.200.0.0/16` (one `/30` per sandbox) and `172.16.0.0/30` (inside each sandbox's namespace only).
+- [ ] No nftables table named `emberpool` already exists. emberpool creates its own table and refuses to take over an existing one.
+- [ ] Accept that `net.ipv4.ip_forward` is turned on host-wide and left on.
+- [ ] Any other firewall that drops forwarded traffic exempts the sandbox uplinks, or emberpool refuses to start and names the chain. With Docker: `iptables -I DOCKER-USER -i ep-h+ -j ACCEPT` and `iptables -I DOCKER-USER -o ep-h+ -j ACCEPT`, made persistent (they are lost on reboot otherwise). emberpool's own table still drops new connections into sandboxes.
+- [ ] The firewall is nftables-based. Rules from legacy (non-nft) iptables are invisible to emberpool's check.
+- [ ] The host can reach an upstream DNS resolver. Sandboxes never talk to it directly; emberpool's resolver looks names up on their behalf.
+
+### 6. Running the service
+
+- [ ] Run as root under a service manager (for example a systemd unit) with a restart policy. Start the pool inside `async with SandboxPool(...)` so it is torn down on exit.
+- [ ] Memory: plan for `size` idle VMs, plus every VM currently running code, plus replacements being restored, at the guest memory size (512 MiB by default) each.
+- [ ] Choose `size` and per-run `timeout` for your load. A run waits for a free VM within its own timeout.
+
+### 7. Verify on this host before traffic
+
+- [ ] `make check` reports `host OK`.
+- [ ] `make test-all` passes with the VM tests actually running, not skipped. Set `TEST_PREFIX` to a prefix whose uplinks the firewall exempts.
+- [ ] `make run CODE='print(1 + 1)'` prints `2`, and its trace holds no `allowed` events (the guest's own background traffic, such as multicast DNS, shows up as `dropped`).
+- [ ] `make run NETWORK=allow:pypi.org CODE='import urllib.request as u; print(u.urlopen("https://pypi.org/simple/").status)'` prints `200`, and the trace shows the DNS answer and an `allowed` connection named `pypi.org`.
+- [ ] `make leftovers` lists nothing afterwards.
+
+### 8. Operations
+
+- [ ] Restarts rebuild the template snapshot automatically; nothing persists between pool lifetimes.
+- [ ] After a crash (the process killed before it could tear down), the next start may refuse because the `emberpool` table or `ep-` namespaces still exist. List them with `make leftovers`, then remove each one by its exact name (`nft delete table inet emberpool`, `ip netns del <name>`) and delete leftover jail folders under `EMBERPOOL_JAIL_BASE`. Never delete by wildcard.
+- [ ] Treat `stdout`, `stderr` and `exit_code` as untrusted; use `timed_out` and `trace` as evidence (see the [trust model](00-scope.md#trust-model)).
+- [ ] Measure performance on this host yourself. No published numbers exist yet, and timings from a nested-virtualization VM are not benchmarks.
