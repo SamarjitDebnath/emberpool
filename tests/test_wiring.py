@@ -83,26 +83,12 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
     return log, made, StubNet, StubTracer
 
 
-def test_log_format_agrees():
-    _wiring.check_log_format()
-
-
-@pytest.mark.parametrize(
-    "mod, name, value",
-    [
-        (np_mod, "DEFAULT_NFLOG_GROUP", 8),
-        (np_mod, "LOG_PREFIX_ALLOWED", "ep-ok"),
-        (tr_mod, "LOG_PREFIX_DROPPED", "ep-no"),
-        (tr_mod, "NFLOG_SNAPLEN", 64),
-    ],
-)
-async def test_log_format_mismatch_refuses_to_start(monkeypatch, stubs, tmp_path, mod, name, value):
-    log, *_ = stubs
-    monkeypatch.setattr(mod, name, value)
-    with pytest.raises(IsolationError, match="log format"):
-        async with _wiring.real_backends(config(tmp_path)):
-            pass
-    assert log.calls == []
+def test_log_format_has_one_definition():
+    # netpolicy writes exactly the format trace reads: the same objects, not copies.
+    assert np_mod.DEFAULT_NFLOG_GROUP is tr_mod.NFLOG_GROUP
+    assert np_mod.NFLOG_SNAPLEN is tr_mod.NFLOG_SNAPLEN
+    assert np_mod.LOG_PREFIX_ALLOWED is tr_mod.LOG_PREFIX_ALLOWED
+    assert np_mod.LOG_PREFIX_DROPPED is tr_mod.LOG_PREFIX_DROPPED
 
 
 async def test_backends_agree_and_clean_up(stubs, tmp_path):

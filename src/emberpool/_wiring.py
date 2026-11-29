@@ -7,9 +7,8 @@ VsockExecClient and TraceWriter, configured to agree with each other.
 
 What has to agree, and where it is set here:
 
-- nflog group, log prefixes and snaplen: HostNetPolicy writes them into its
-  nftables rules, TraceWriter's NflogReader reads them. Both modules define
-  the values; `check_log_format()` refuses to start if they differ.
+- nflog group, log prefixes and snaplen: defined once in trace.py, which
+  reads the log; HostNetPolicy imports them for the rules it writes.
 - tap0 owner: the jailer drops to (uid, gid) before Firecracker opens tap0,
   so HostNetPolicy makes tap0 owned by the jail identity.
 - Template workdir and jailer chroot base must share a filesystem (clones get
@@ -32,7 +31,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from emberpool import netpolicy as _np
 from emberpool import trace as _tr
 from emberpool._firecracker import FirecrackerConfig, FirecrackerEngine
 from emberpool._jailer import JailerConfig
@@ -45,21 +43,11 @@ from emberpool.trace import NflogReader, TraceWriter
 
 __all__ = [
     "Backends",
-    "check_log_format",
     "engine_config",
     "real_backends",
     "settings_backends",
     "table_name",
 ]
-
-
-def check_log_format() -> None:
-    """Fail closed if the rules HostNetPolicy writes and the log TraceWriter
-    reads disagree: every connection verdict would be lost from the trace."""
-    written = (_np.DEFAULT_NFLOG_GROUP, _np.LOG_PREFIX_ALLOWED, _np.LOG_PREFIX_DROPPED, _np.NFLOG_SNAPLEN)
-    read = (_tr.NFLOG_GROUP, _tr.LOG_PREFIX_ALLOWED, _tr.LOG_PREFIX_DROPPED, _tr.NFLOG_SNAPLEN)
-    if written != read:
-        raise IsolationError(f"nftables log format {written} does not match the trace reader {read}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +123,6 @@ async def real_backends(
                  caller's root namespace (tests running in a private host
                  namespace). The log reader binds there.
     """
-    check_log_format()
     jail = engine_config.jailer
     exec_client = VsockExecClient()
     engine = FirecrackerEngine(engine_config, exec_client)

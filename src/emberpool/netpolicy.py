@@ -51,6 +51,7 @@ from emberpool._names import (
     validate_nft_table,
     validate_vm_id,
 )
+from emberpool import trace as _trace
 from emberpool._resolver import Lookup, Resolver, ResolverClient
 from emberpool._types import (
     TAP_HOST_CIDR,
@@ -84,15 +85,16 @@ log = logging.getLogger(__name__)
 
 DEFAULT_TABLE = "emberpool"
 
-# Connection-verdict log format, shared with the trace stream (trace.py).
-# Every verdict rule sits in a per-VM chain reached only through the iifname
-# verdict maps, so each logged packet's input interface is the VM's host-side
-# veth (NetHandle.veth_host); the trace stream attributes packets by that
-# interface index. The prefix carries only the verdict, never guest data.
-DEFAULT_NFLOG_GROUP = 7
-NFLOG_SNAPLEN = 128
-LOG_PREFIX_ALLOWED = "ep-allow"
-LOG_PREFIX_DROPPED = "ep-drop"
+# Connection-verdict log format. It is defined once, in trace.py, which reads
+# the log; this module only writes it. Every verdict rule sits in a per-VM
+# chain reached only through the iifname verdict maps, so each logged
+# packet's input interface is the VM's host-side veth (NetHandle.veth_host);
+# the trace stream attributes packets by that interface index. The prefix
+# carries only the verdict, never guest data.
+DEFAULT_NFLOG_GROUP = _trace.NFLOG_GROUP
+NFLOG_SNAPLEN = _trace.NFLOG_SNAPLEN
+LOG_PREFIX_ALLOWED = _trace.LOG_PREFIX_ALLOWED
+LOG_PREFIX_DROPPED = _trace.LOG_PREFIX_DROPPED
 
 # Namespace end of the uplink veth. It only ever exists inside a VM namespace.
 UPLINK_NS_NAME = "ep-up"
