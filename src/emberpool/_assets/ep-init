@@ -1,0 +1,52 @@
+#!/bin/sh
+# emberpool guest init. As PID 1: put an overlay (upper layer on the scratch
+# drive /dev/vdb) over the read-only root and hand over to busybox init.
+# With --sysinit: early setup, run by busybox init from /etc/inittab.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if [ "$1" = "--sysinit" ]; then
+    mount -t sysfs sysfs /sys 2>/dev/null
+    mkdir -p /dev/pts /dev/shm
+    mount -t devpts devpts /dev/pts 2>/dev/null
+    mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm 2>/dev/null
+    hostname -F /etc/hostname 2>/dev/null
+    ip link set lo up
+    # Quiet network: no IPv6 on eth0 (no autoconfiguration, router
+    # solicitations or MLD reports) and no multicast on it. Interfaces added
+    # later start without IPv6 too. lo keeps ::1. Noise reduction only; the
+    # host enforces the policy whatever the guest does.
+    echo 1 >/proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
+    if [ -e /sys/class/net/eth0 ]; then
+        echo 1 >/proc/sys/net/ipv6/conf/eth0/disable_ipv6 2>/dev/null
+        ip link set eth0 multicast off
+        ip addr add 172.16.0.2/30 dev eth0 &&
+            ip link set eth0 up &&
+            ip route add default via 172.16.0.1
+    fi
+    exit 0
+fi
+
+fail() {
+    echo "ep-init: $*; powering off" >/dev/console
+    sync
+    reboot -f
+    exit 1
+}
+
+mount -t proc proc /proc || fail "cannot mount /proc"
+mount -t devtmpfs devtmpfs /dev 2>/dev/null # may already be mounted by the kernel
+[ -b /dev/vdb ] || fail "no scratch drive /dev/vdb"
+mount -o remount,ro / 2>/dev/null
+mount -t ext4 -o nosuid,nodev /dev/vdb /mnt/scratch || fail "cannot mount scratch drive"
+mkdir -p /mnt/scratch/upper /mnt/scratch/work || fail "cannot prepare scratch drive"
+mount --bind / /mnt/lower || fail "cannot bind the root filesystem"
+mount -t overlay overlay \
+    -o lowerdir=/mnt/lower,upperdir=/mnt/scratch/upper,workdir=/mnt/scratch/work \
+    /mnt/root || fail "cannot mount the overlay"
+mount --move /dev /mnt/root/dev || fail "cannot move /dev"
+mount --move /proc /mnt/root/proc || fail "cannot move /proc"
+cd /mnt/root || fail "cannot enter the overlay"
+pivot_root . oldroot || fail "pivot_root failed"
+exec chroot . /bin/sh -c 'umount -l /oldroot; exec /bin/busybox init' \
+    </dev/console >/dev/console 2>&1

@@ -1,0 +1,4 @@
+::sysinit:/sbin/ep-init --sysinit
+::respawn:/usr/bin/python3 -B /opt/emberpool/agent.py
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/sync
