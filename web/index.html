@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#0a0b0d">
 <title>emberpool: disposable microVMs for AI agent code</title>
 <meta name="description" content="A Python library that gives AI agents a disposable Firecracker microVM per run, from a warm pool, with a host-recorded network audit trail.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='18' r='10' fill='%23ff7a3d'/><circle cx='16' cy='18' r='4' fill='%23ffd8a8'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2314151a'/><path d='M8.5 10.5 15 16l-6.5 5.5' fill='none' stroke='%23ff7a3d' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/><rect x='17' y='19.5' width='7.5' height='3.2' rx='1.6' fill='%23ffb547'/></svg>">
 <style>
   :root {
     color-scheme: dark;
@@ -63,7 +63,7 @@
     backdrop-filter: blur(20px) saturate(170%); -webkit-backdrop-filter: blur(20px) saturate(170%);
   }
   .logo { font: 600 15px var(--mono); color: var(--fg); text-decoration: none; display: flex; align-items: center; gap: 8px; }
-  .logo i { width: 10px; height: 10px; border-radius: 50%; background: var(--ember); box-shadow: 0 0 12px var(--ember); }
+  .logo svg { width: 22px; height: 22px; flex: none; filter: drop-shadow(0 0 8px rgba(255, 122, 61, .45)); }
   nav .links { display: flex; gap: 4px; margin-left: auto; }
   nav .links a {
     color: var(--muted); text-decoration: none; font-size: 14px; padding: 6px 12px; border-radius: 999px;
@@ -200,7 +200,7 @@
 <div class="bg" aria-hidden="true"><div class="glow a"></div><div class="glow b"></div></div>
 
 <nav>
-  <a class="logo" href="#top"><i></i>emberpool</a>
+  <a class="logo" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#14151a" stroke="rgba(255,255,255,.12)"/><path d="M8.5 10.5 15 16l-6.5 5.5" fill="none" stroke="#ff7a3d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><rect x="17" y="19.5" width="7.5" height="3.2" rx="1.6" fill="#ffb547"/></svg>emberpool</a>
   <div class="links">
     <a href="#why">Why</a>
     <a href="#how">How</a>
