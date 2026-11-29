@@ -15,7 +15,18 @@ still keeps its own limits so an honest run returns a well-formed reply:
 
 - the subprocess is killed (whole process group) at the requested timeout;
 - stdout and stderr are each capped at MAX_OUTPUT_BYTES of UTF-8;
-- the subprocess gets a fixed environment and an empty working directory.
+- the subprocess gets a fixed environment and an empty working directory;
+- the subprocess and everything it starts are held to MAX_PROCS processes.
+
+The process limit has two parts, both applied in the child before exec. The
+child joins a pids cgroup (PIDS_CGROUP, pids.max = MAX_PROCS) that main()
+sets up at start, mounting cgroup2 if needed: this is what binds code running
+as root, because the kernel never enforces RLIMIT_NPROC for uid 0. The child
+also gets RLIMIT_NPROC = MAX_PROCS, which binds if code ever runs as another
+user. The agent itself stays in the root cgroup with its own limits. If the
+limit cannot be applied, the code is not run. Code running as root can leave
+the cgroup again; like everything here, the limit only keeps honest runs
+well-behaved, and the host's timeout is the real bound.
 
 The listening socket survives snapshot restore. Restore resets the vsock
 device, which can surface as errors from accept(); those are logged and the
@@ -29,7 +40,9 @@ connects and closes without sending a frame. The agent also prints
 
 from __future__ import annotations
 
+import functools
 import os
+import resource
 import selectors
 import shutil
 import signal
@@ -65,6 +78,13 @@ CHILD_ENV = {
     "HOME": "/root",
     "LANG": "C.UTF-8",
 }
+
+# At most this many processes (and threads) for the user's code, counted
+# across everything it starts. The agent is not limited.
+MAX_PROCS = 256
+CGROUP_ROOT = "/sys/fs/cgroup"
+PIDS_CGROUP = "ep-run"
+MOUNT_TIMEOUT = 10.0
 
 RunFn = Callable[[str, float], "tuple[str, str, int]"]
 
@@ -152,10 +172,73 @@ def _collect(
     return bytes(bufs[0]), over[0], bytes(bufs[1]), over[1], timed_out
 
 
-def run_code(code: str, timeout: float, python: str = PYTHON) -> tuple[str, str, int]:
+def setup_pids_cgroup(
+    root: str = CGROUP_ROOT, name: str = PIDS_CGROUP, limit: int = MAX_PROCS
+) -> str:
+    """Create the cgroup that user code runs in, with pids.max = `limit`, and
+    return its path. Mounts cgroup2 at `root` first if it is not mounted.
+    Safe to call again (the agent may be respawned). Raises OSError."""
+    if not os.path.exists(os.path.join(root, "cgroup.controllers")):
+        try:
+            done = subprocess.run(
+                ["mount", "-t", "cgroup2", "-o", "nosuid,nodev,noexec", "cgroup2", root],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=MOUNT_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise OSError(f"mounting cgroup2 on {root} timed out") from e
+        if done.returncode != 0:
+            detail = done.stderr[:200].decode("utf-8", "replace").strip()
+            raise OSError(f"cannot mount cgroup2 on {root}: {detail}")
+    with open(os.path.join(root, "cgroup.controllers"), encoding="ascii") as f:
+        if "pids" not in f.read().split():
+            raise OSError("the kernel has no pids cgroup controller")
+    with open(os.path.join(root, "cgroup.subtree_control"), "w", encoding="ascii") as f:
+        f.write("+pids")
+    path = os.path.join(root, name)
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, "pids.max"), "w", encoding="ascii") as f:
+        f.write(str(limit))
+    return path
+
+
+def _nproc_limit(max_procs: int) -> int:
+    """RLIMIT_NPROC value for the child: `max_procs`, or lower if the agent's
+    own hard limit is lower (an unprivileged process cannot raise it)."""
+    _, hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    return max_procs if hard == resource.RLIM_INFINITY else min(max_procs, hard)
+
+
+def _limit_child(procs_file: str | None, nproc: int) -> None:
+    """Runs in the child between fork and exec: join the pids cgroup, then
+    lower RLIMIT_NPROC. Any error aborts the exec."""
+    if procs_file is not None:
+        fd = os.open(procs_file, os.O_WRONLY)
+        try:
+            os.write(fd, b"0")  # "0" moves the writing process
+        finally:
+            os.close(fd)
+    resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+
+
+def run_code(
+    code: str,
+    timeout: float,
+    python: str = PYTHON,
+    *,
+    max_procs: int = MAX_PROCS,
+    pids_cgroup: str | None = None,
+) -> tuple[str, str, int]:
     """Run `code` as a script in a fresh python3 process, in its own session and
-    an empty temporary directory. Returns (stdout, stderr, exit_code); a
-    negative exit code is the signal that ended the process."""
+    an empty temporary directory, limited to `max_procs` processes (see the
+    module docstring; `pids_cgroup` is the cgroup from setup_pids_cgroup, or
+    None to rely on RLIMIT_NPROC alone). Returns (stdout, stderr, exit_code);
+    a negative exit code is the signal that ended the process."""
+    procs_file = None if pids_cgroup is None else os.path.join(pids_cgroup, "cgroup.procs")
+    limit_child = functools.partial(_limit_child, procs_file, _nproc_limit(max_procs))
     workdir = tempfile.mkdtemp(prefix="ep-run-")
     try:
         script = os.path.join(workdir, "main.py")
@@ -170,7 +253,10 @@ def run_code(code: str, timeout: float, python: str = PYTHON) -> tuple[str, str,
                 stderr=subprocess.PIPE,
                 env=dict(CHILD_ENV),
                 start_new_session=True,
+                preexec_fn=limit_child,
             )
+        except subprocess.SubprocessError:  # _limit_child failed in the child
+            return "", "emberpool agent: cannot apply the process limit, code not run\n", 127
         except OSError as e:
             return "", f"emberpool agent: cannot start {python}: {e.strerror}\n", 127
         try:
@@ -289,7 +375,23 @@ def make_listener(port: int = PORT) -> socket.socket:
     return sock
 
 
+def refuse_run(code: str, timeout: float) -> tuple[str, str, int]:
+    """Used when the process limit could not be set up: no code runs."""
+    return "", "emberpool agent: process limit unavailable, code not run\n", 127
+
+
+def make_runner() -> RunFn:
+    """run_code bound to the pids cgroup, or refuse_run if it cannot be set up."""
+    try:
+        cgroup = setup_pids_cgroup()
+    except OSError as e:
+        log(f"process limit unavailable, refusing to run code: {e}")
+        return refuse_run
+    return functools.partial(run_code, pids_cgroup=cgroup)
+
+
 def main() -> None:
+    run = make_runner()
     while True:
         try:
             listener = make_listener()
@@ -299,7 +401,7 @@ def main() -> None:
             continue
         log("ready")
         try:
-            serve(listener)
+            serve(listener, run)
         except OSError as e:
             log(f"re-creating listener after: {e}")
         finally:

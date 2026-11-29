@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import resource
 import socket
+import subprocess
 import struct
 import sys
 import threading
@@ -124,6 +127,131 @@ def test_run_invalid_utf8_stays_within_cap():
 def test_run_missing_interpreter():
     out, err, rc = agent.run_code("print(1)", 5, python="/nonexistent/python3")
     assert (out, rc) == ("", 127) and "cannot start" in err
+
+
+# --------------------------------------------------------------------------
+# Process limit
+# --------------------------------------------------------------------------
+
+
+def test_child_gets_nproc_limit_and_agent_does_not():
+    before = resource.getrlimit(resource.RLIMIT_NPROC)
+    out, err, rc = run("import resource\nprint(*resource.getrlimit(resource.RLIMIT_NPROC))")
+    assert rc == 0, err
+    expected = agent._nproc_limit(agent.MAX_PROCS)
+    assert out == f"{expected} {expected}\n"
+    assert agent.MAX_PROCS == 256
+    assert expected <= 256
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == before
+
+
+def test_nproc_limit_never_raises_the_hard_limit(monkeypatch):
+    monkeypatch.setattr(agent.resource, "getrlimit", lambda _: (50, 100))
+    assert agent._nproc_limit(256) == 100
+    monkeypatch.setattr(agent.resource, "getrlimit", lambda _: (-1, agent.resource.RLIM_INFINITY))
+    assert agent._nproc_limit(256) == 256
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the kernel does not apply RLIMIT_NPROC to root")
+def test_fork_beyond_the_limit_fails_in_the_child():
+    # The child is already at least one process of this user, so with a limit
+    # of 1 its first fork must fail.
+    code = "import os\ntry:\n    os.fork()\n    print('forked')\nexcept BlockingIOError:\n    print('EAGAIN')\n"
+    out, err, rc = agent.run_code(code, 10, python=sys.executable, max_procs=1)
+    assert (out, rc) == ("EAGAIN\n", 0), err
+
+
+def test_child_joins_the_pids_cgroup(tmp_path):
+    cg = tmp_path / "ep-run"
+    cg.mkdir()
+    (cg / "cgroup.procs").write_text("")
+    out, err, rc = agent.run_code("print('ran')", 10, python=sys.executable, pids_cgroup=str(cg))
+    assert (out, rc) == ("ran\n", 0), err
+    assert (cg / "cgroup.procs").read_text() == "0"  # written by the child itself
+
+
+def test_code_not_run_when_the_cgroup_cannot_be_joined(tmp_path):
+    marker = tmp_path / "ran"
+    code = f"open({str(marker)!r}, 'w').close()\nprint('ran')"
+    out, err, rc = agent.run_code(code, 10, python=sys.executable, pids_cgroup=str(tmp_path / "gone"))
+    assert (out, rc) == ("", 127)
+    assert "process limit" in err
+    assert not marker.exists()
+
+
+def _fake_cgroup_root(root: Path, controllers: str = "cpuset cpu io memory pids") -> Path:
+    root.mkdir(exist_ok=True)
+    (root / "cgroup.controllers").write_text(controllers + "\n")
+    (root / "cgroup.subtree_control").write_text("")
+    return root
+
+
+def test_setup_pids_cgroup(tmp_path, monkeypatch):
+    root = _fake_cgroup_root(tmp_path / "cg")
+
+    def no_mount(*a, **kw):
+        raise AssertionError("must not mount when cgroup2 is already mounted")
+
+    monkeypatch.setattr(agent.subprocess, "run", no_mount)
+    for _ in range(2):  # idempotent: a respawned agent calls it again
+        path = agent.setup_pids_cgroup(str(root))
+        assert path == str(root / "ep-run")
+        assert (root / "ep-run" / "pids.max").read_text() == "256"
+        assert (root / "cgroup.subtree_control").read_text() == "+pids"
+
+
+def test_setup_pids_cgroup_needs_the_pids_controller(tmp_path):
+    root = _fake_cgroup_root(tmp_path / "cg", controllers="cpu memory")
+    with pytest.raises(OSError, match="pids"):
+        agent.setup_pids_cgroup(str(root))
+    assert not (root / "ep-run").exists()
+
+
+def test_setup_pids_cgroup_mounts_cgroup2_when_missing(tmp_path, monkeypatch):
+    root = tmp_path / "cg"
+    root.mkdir()
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append((argv, kw.get("timeout")))
+        _fake_cgroup_root(root)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(agent.subprocess, "run", fake_run)
+    assert agent.setup_pids_cgroup(str(root)) == str(root / "ep-run")
+    assert seen == [
+        (["mount", "-t", "cgroup2", "-o", "nosuid,nodev,noexec", "cgroup2", str(root)], agent.MOUNT_TIMEOUT)
+    ]
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout"])
+def test_setup_pids_cgroup_mount_failure_raises(tmp_path, monkeypatch, failure):
+    def fake_run(argv, **kw):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        return subprocess.CompletedProcess(argv, 32, b"", b"mount: permission denied")
+
+    monkeypatch.setattr(agent.subprocess, "run", fake_run)
+    with pytest.raises(OSError, match="cgroup2"):
+        agent.setup_pids_cgroup(str(tmp_path))
+
+
+def test_make_runner_refuses_code_without_the_limit(monkeypatch):
+    def broken(*a, **kw):
+        raise OSError("no pids controller")
+
+    monkeypatch.setattr(agent, "setup_pids_cgroup", broken)
+    runner = agent.make_runner()
+    assert runner is agent.refuse_run
+    out, err, rc = runner("print(1)", 5)
+    assert (out, rc) == ("", 127) and "process limit unavailable" in err
+
+
+def test_make_runner_binds_the_cgroup(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "setup_pids_cgroup", lambda: str(tmp_path))
+    runner = agent.make_runner()
+    assert runner.func is agent.run_code
+    assert runner.keywords == {"pids_cgroup": str(tmp_path)}
 
 
 def test_clip_output_short_and_long():
