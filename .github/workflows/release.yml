@@ -50,11 +50,7 @@ jobs:
           # Run outside the checkout so the source tree cannot shadow the wheel.
           cd "$RUNNER_TEMP"
           "$smoke/bin/python" -c "import emberpool"
-          if [ -x "$smoke/bin/emberpool" ]; then
-            "$smoke/bin/emberpool" --help
-          else
-            echo "::warning::this wheel has no emberpool command; skipped emberpool --help"
-          fi
+          "$smoke/bin/emberpool" --help
 
       - uses: actions/upload-artifact@v7
         with:

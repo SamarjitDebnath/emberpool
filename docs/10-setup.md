@@ -12,7 +12,7 @@ Related: [scope](00-scope.md) · [API](20-api.md) · [decisions](30-decisions.md
 | Architecture | aarch64 | The only architecture verified so far |
 | Firecracker | v1.18.0 | Single static binary, used with its jailer |
 | Guest kernel | 6.1 LTS, `CONFIG_VMGENID=y` | Must support VMGenID through device tree; see below |
-| Guest root filesystem | Alpine 3.20 + Python 3, ext4, 512 MB | |
+| Guest root filesystem | Alpine 3.20 + Python 3, ext4 | Built by `emberpool setup`; no Docker needed |
 | Python (host) | 3.12+ | Managed with `uv` |
 | Host tools | `iproute2`, `nftables`, `curl`, `e2fsprogs` | |
 | Privileges | root | v0.1 runs as root: the jailer and per-VM network setup need it |
@@ -20,6 +20,22 @@ Related: [scope](00-scope.md) · [API](20-api.md) · [decisions](30-decisions.md
 ### Developing on a Mac
 
 Firecracker is Linux-only. On Apple Silicon (M3 or newer, macOS 15 or newer), run an Ubuntu VM with nested virtualization turned on and do everything inside it. `/dev/kvm` appears in that VM, but timings measured there are inflated by nesting and must not be reported as benchmark results.
+
+## Setting up with the emberpool command
+
+Installing the package gives an `emberpool` command that prepares a host in one step:
+
+```
+sudo emberpool setup      # into /var/lib/emberpool (--dir to change, --force to rebuild)
+sudo emberpool check      # one line per problem; exit code 0 only when ready
+sudo emberpool teardown   # remove what setup created, after crash recovery for the prefix
+```
+
+`setup` downloads Firecracker v1.18.0, the 6.1 guest kernel this project verified, and the Alpine minirootfs, and checks each against a SHA256 pinned in the package; a mismatch fails and nothing unverified is used. It builds the guest image without Docker and without mounting anything (the root filesystem is assembled in a folder and written with `mkfs.ext4 -d`), with the guest agent and init taken from the installed package. Running it again keeps files that are already correct.
+
+It writes `/var/lib/emberpool/config.json`, which `Settings` reads after the `EMBERPOOL_*` environment variables and before the defaults. Point `EMBERPOOL_CONFIG` at another file to use it instead. The file must be strict JSON, owned by root or the current user and writable only by its owner, or it is refused.
+
+The numbered sections below are the manual path, for development or for hosts where you build the parts yourself.
 
 ## 1. Host access
 

@@ -202,6 +202,8 @@ The process limit lives in the guest, so code that takes over the guest can lift
 
 Each VMM runs in its own cgroup v2 group under `<prefix>/` with `memory.max`, `cpu.max` and `pids.max` derived from these settings. emberpool reads the limits back from the host before the guest runs and refuses to start the VM if any is missing or different. A guest that uses all its memory meets its own kernel's OOM killer; the VMM stays inside its limit.
 
+Each field is taken, in order, from the `Settings` object, the `EMBERPOOL_*` environment variable, the config file written by `emberpool setup` (`/var/lib/emberpool/config.json`, or the file named by `EMBERPOOL_CONFIG`), and the default. If the host has not been set up, the error says to run `sudo emberpool setup`. On a host that is not Linux, or has no `/dev/kvm`, `SandboxPool()` and `Settings.resolve()` raise `IsolationError` naming what is missing.
+
 The host nftables table is named `emberpool` for the default prefix and after the prefix otherwise, so pools with different prefixes can share a host.
 
 ```python

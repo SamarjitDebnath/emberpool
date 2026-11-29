@@ -34,7 +34,11 @@ proto = agent.proto
 
 
 def run(code: str, timeout: float = 10.0) -> tuple[str, str, int]:
-    return agent.run_code(code, timeout, python=sys.executable)
+    # RLIMIT_NPROC counts every process of the user running the tests, which on
+    # a developer machine is often already above the guest's 256. These tests
+    # are about running code, not the limit (tested separately), so they use a
+    # generous one.
+    return agent.run_code(code, timeout, python=sys.executable, max_procs=100_000)
 
 
 def _payload(frame: bytes) -> bytes:
@@ -136,7 +140,8 @@ def test_run_missing_interpreter():
 
 def test_child_gets_nproc_limit_and_agent_does_not():
     before = resource.getrlimit(resource.RLIMIT_NPROC)
-    out, err, rc = run("import resource\nprint(*resource.getrlimit(resource.RLIMIT_NPROC))")
+    code = "import resource\nprint(*resource.getrlimit(resource.RLIMIT_NPROC))"
+    out, err, rc = agent.run_code(code, 10.0, python=sys.executable)  # the default limit
     assert rc == 0, err
     expected = agent._nproc_limit(agent.MAX_PROCS)
     assert out == f"{expected} {expected}\n"

@@ -25,7 +25,7 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
                                             │ restore from snapshot
                                             ▼
                                      Firecracker microVM (guest)
-                                       own kernel · 1 vCPU · 512 MiB
+                                       own kernel · 1 vCPU · 512 MiB · 1 GiB disk
                                        agent listening on vsock
 ```
 

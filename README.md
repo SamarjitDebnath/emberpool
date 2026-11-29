@@ -68,7 +68,7 @@ The host also needs:
 - Firecracker v1.18.0 and its jailer.
 - A 6.1 guest kernel with device-tree VMGenID support, so restored clones get fresh randomness. See [setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md) for how to check.
 - Python 3.12 or newer; [uv](https://docs.astral.sh/uv/) for working from a checkout.
-- `iproute2`, `nftables`, `e2fsprogs`, and Docker to build the guest image.
+- `iproute2`, `nftables`, `e2fsprogs` and `tar`. No Docker: `emberpool setup` builds the guest image itself.
 
 On a Mac, develop inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer). It works, but it is slow, and its timings mean nothing. To run `make` targets from the Mac, set `DEV_VM` in a `Makefile.local` file (git ignores it) to the command that runs its arguments inside that VM; targets that need Linux then re-run there automatically. See the top of the `Makefile`.
 
@@ -82,7 +82,14 @@ pip install --pre emberpool
 uv add --prerelease=allow emberpool
 ```
 
-The package is only the library. The host also needs Firecracker, the guest kernel and the guest image described above; the quick start below sets them up from a checkout.
+Then prepare the host once, as root. `setup` downloads Firecracker, the guest kernel and Alpine Linux, checks each against a pinned SHA256, builds the guest image and writes a config file under `/var/lib/emberpool/`. `check` says, one line per problem, what is still missing:
+
+```bash
+sudo .venv/bin/emberpool setup
+sudo .venv/bin/emberpool check
+```
+
+After that, `SandboxPool()` needs no configuration. `sudo emberpool teardown` removes everything `setup` created; `pip uninstall` does not.
 
 ## Tested on
 
@@ -93,15 +100,12 @@ Only the configuration below has been tested. Anything not listed, including bar
 | Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
 | Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
 
-## Quick start
+## Quick start from a checkout
 
 From the repository root on the Linux host:
 
 ```bash
-make setup        # install the venv, fetch Firecracker + jailer into ~/fc, check the host
-# put the 6.1 guest kernel at ~/fc/Image (see docs/10-setup.md)
-make rootfs       # build the guest image with the emberpool agent (root + Docker)
-make check        # confirm everything is in place
+make setup        # install the venv, then run `emberpool setup` and `emberpool check`
 make run CODE='print(1 + 1)'
 make run CODE='import socket; socket.create_connection(("pypi.org", 443))' NETWORK=allow:pypi.org
 ```

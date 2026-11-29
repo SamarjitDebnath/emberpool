@@ -36,6 +36,9 @@ The first pre-release. It runs end to end on an aarch64 development host under n
 ### Operations
 
 - A crash-recovery ledger: a pool records every host resource it creates, and the next start with the same prefix removes what a killed pool left behind, by exact name.
+- An `emberpool` command: `setup` downloads and verifies Firecracker, the guest kernel and Alpine against pinned SHA256s, builds the guest image without Docker and writes a config file; `check` reports what is missing; `teardown` removes what setup created.
+- A clear error on hosts without Linux or `/dev/kvm`, and a pointer to `sudo emberpool setup` when the host is not set up.
+- Default limits: a 30 s `run()` timeout, a 1 GiB scratch drive, and at most 256 processes for user code inside the guest.
 - `make` targets for setup, checks, tests, a one-shot runner and a leftover check.
 - Package metadata for PyPI, a CI matrix for Python 3.12 to 3.15, and a tag-triggered release workflow using Trusted Publishing.
 - Documentation: scope and trust model, setup with a production checklist, API reference, decisions and engineering rules.

@@ -44,3 +44,17 @@ def test_prefix() -> str:
     if len(prefix) > 8:
         raise pytest.UsageError("EMBERPOOL_TEST_PREFIX must be at most 8 chars (interface names cap at 15)")
     return prefix
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_settings(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory) -> None:
+    """Unit tests must not depend on the machine running them: no host platform
+    check (a Mac or a CI runner without /dev/kvm) and no host config file
+    (/var/lib/emberpool/config.json from a real `emberpool setup`). vm tests and
+    the CLI tests, which exercise both on purpose, are left alone."""
+    if "vm" in request.keywords or request.module.__name__.endswith("test_cli"):
+        return
+    from emberpool import _settings
+
+    monkeypatch.setattr(_settings, "platform_problem", lambda: None)
+    monkeypatch.setattr(_settings, "DEFAULT_DIR", tmp_path_factory.mktemp("no-setup") / "absent")
