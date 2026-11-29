@@ -16,19 +16,117 @@ Only these names, exported from `emberpool`, are public and stable once released
 | `Sandbox` | One checked-out VM, used for a single run |
 | `Result` | What a run returns: output, exit code and network trace |
 | `Settings` | Where the backend files are and how sandboxes are named |
+| `IsolationError` | Raised when the host cannot set up or verify a sandbox's isolation |
 
 Everything else, including modules whose names start with `_`, is internal.
 
-## Example
+## Examples
+
+emberpool is not on PyPI yet. Install it from the repository:
+
+```
+uv add git+https://github.com/SamarjitDebnath/emberpool
+```
+
+The host needs Linux with KVM, the Firecracker and jailer binaries, a guest kernel and the guest image (see [setup](10-setup.md)), and the program must run as root. Tell emberpool where the files are with environment variables or a [`Settings`](#settings) object:
+
+```
+export EMBERPOOL_FIRECRACKER=/opt/fc/firecracker
+export EMBERPOOL_JAILER=/opt/fc/jailer
+export EMBERPOOL_KERNEL=/opt/fc/Image
+export EMBERPOOL_ROOTFS=/opt/fc/rootfs.ext4
+```
+
+### Run code
+
+```python
+import asyncio
+from emberpool import SandboxPool
+
+async def main() -> None:
+    # Boots a template VM once, then keeps 4 restored VMs warm.
+    async with SandboxPool(size=4) as pool:
+        result = await pool.run("print(1 + 1)", timeout=60)
+        print(result.stdout)       # "2\n"   reported by the guest
+        print(result.exit_code)    # 0       reported by the guest
+        print(result.timed_out)    # False   recorded by the host
+
+asyncio.run(main())
+```
+
+Every `run` gets a fresh VM that is destroyed afterwards. Many `run` calls can be awaited at once; when no VM is idle, `run` waits, and `timeout` covers both the wait and the run.
+
+### Allow network access and read the trace
 
 ```python
 from emberpool import SandboxPool
 
-async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") as pool:
-    result = await pool.run("print(1 + 1)", timeout=10)
-    print(result.exit_code, result.stdout)
-    for event in result.trace:
+code = """
+import urllib.request
+print(urllib.request.urlopen("https://pypi.org/simple/", timeout=10).status)
+"""
+
+async with SandboxPool(size=2, network="allow:pypi.org") as pool:
+    result = await pool.run(code, timeout=60)
+    for event in result.trace:      # host-recorded, in order
         print(event)
+    # DnsEvent(name='pypi.org', answers=('151.101.0.223', ...), ...)
+    # ConnEvent(dst_ip='151.101.0.223', dst_port=443, name='pypi.org', verdict='allowed', ...)
+```
+
+With the default `network="deny"`, every lookup gets `NXDOMAIN` and every connection is dropped, and both show up in the trace.
+
+### Configure in code
+
+```python
+from pathlib import Path
+from emberpool import SandboxPool, Settings
+
+settings = Settings(
+    firecracker=Path("/opt/fc/firecracker"),
+    jailer=Path("/opt/fc/jailer"),
+    kernel=Path("/opt/fc/Image"),
+    rootfs=Path("/opt/fc/rootfs.ext4"),
+)
+async with SandboxPool(size=2, settings=settings) as pool:
+    ...
+```
+
+### Hold one VM before running
+
+```python
+async with pool.checkout(timeout=30) as sandbox:
+    print("running on", sandbox.vm_id)
+    result = await sandbox.run(code, timeout=30)   # one run, then the VM is destroyed
+```
+
+### Use it as an agent tool
+
+```python
+async def run_python(code: str) -> str:
+    """Tool handler: run untrusted code and return what it printed."""
+    result = await pool.run(code, timeout=30)
+    if result.timed_out:
+        return "error: timed out"
+    return result.stdout + result.stderr
+```
+
+Treat `stdout`, `stderr` and `exit_code` as untrusted: code in the sandbox can forge them. `timed_out` and `trace` are recorded by the host.
+
+### Handle errors
+
+```python
+from emberpool import IsolationError, SandboxPool
+
+try:
+    async with SandboxPool(size=2) as pool:
+        result = await pool.run(code, timeout=30)
+except ValueError as e:        # bad arguments or Settings (raised before anything is created)
+    print("configuration:", e)
+except IsolationError as e:    # the host could not isolate a sandbox; nothing ran unconfined
+    print("isolation:", e)
+except TimeoutError:           # no VM became free before the deadline; the code did not run
+    print("pool busy")
 ```
 
 ## `SandboxPool`

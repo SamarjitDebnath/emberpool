@@ -63,7 +63,7 @@ Networking is deny-by-default. When you allowlist domain names, emberpool's own 
 - `iproute2`, `nftables`, `e2fsprogs`, and Docker to build the guest image.
 - **Root.** v0.1 must run as root: the jailer and per-sandbox networking need it. Each Firecracker process still drops privileges inside its jail.
 
-On a Mac, develop inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer). It works, but it is slow, and its timings mean nothing.
+On a Mac, develop inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer). It works, but it is slow, and its timings mean nothing. To run `make` targets from the Mac, set `DEV_VM` in a `Makefile.local` file (git ignores it) to the command that runs its arguments inside that VM; targets that need Linux then re-run there automatically. See the top of the `Makefile`.
 
 ## Quick start
 

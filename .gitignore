@@ -230,3 +230,6 @@ prompts/
 
 # Parallel implementation worktrees
 .worktrees/
+
+# Per-machine make settings (DEV_VM)
+Makefile.local

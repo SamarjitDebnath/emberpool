@@ -1,8 +1,14 @@
 # emberpool developer tasks. Run on the Linux host (or the dev VM), from the repo root.
 # `make` with no target lists them.
+#
+# On a non-Linux machine, set DEV_VM to a command that runs its arguments inside
+# a Linux VM where this repository is mounted at the same path (put it in
+# Makefile.local, which git ignores). Targets that need Linux then re-run there:
+#   DEV_VM := <command that runs its arguments in the VM> --
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
+-include Makefile.local
 
 # --- Paths and versions (override on the command line: make vm-test FC_DIR=/opt/fc) ---
 FC_VERSION ?= v1.18.0
@@ -34,18 +40,39 @@ CODE    ?= print(1 + 1)
 NETWORK ?= deny
 TIMEOUT ?= 30
 
+# Single-quote a value for the shell, escaping any single quotes inside it.
+quote = '$(subst ','\'',$(1))'
+
+# Targets that need Linux with KVM (directly or through a dependency).
+LINUX_GOALS := setup check firecracker rootfs vm-test test-all run firewall-show firewall-allow leftovers
+GOALS       := $(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))
+DELEGATE    := $(if $(filter-out Linux,$(OS)),$(if $(strip $(DEV_VM)),$(filter $(LINUX_GOALS),$(GOALS))))
+
+ifneq ($(DELEGATE),)
+# Re-run the whole invocation inside the dev VM, passing command-line variables
+# through as separate, single-quoted arguments.
+CLI_VARS := $(foreach v,$(.VARIABLES),$(if $(filter command line,$(origin $v)),$(if $(filter DEV_VM,$v),,$v)))
+.PHONY: $(GOALS)
+$(firstword $(GOALS)):
+	@echo "-> running in the dev VM: make $(GOALS)"
+	@$(DEV_VM) make -C "$(CURDIR)" $(GOALS) $(foreach v,$(CLI_VARS),$(call quote,$v=$($v)))
+$(wordlist 2,100,$(GOALS)): ; @:
+else
+
 .PHONY: help setup check install linux-only firecracker rootfs test vm-test test-all run \
         firewall-show firewall-allow leftovers clean distclean
 
 help: ## List targets
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z_-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
 	@echo
 	@echo "  Variables: FC_DIR=$(FC_DIR) ROOTFS=$(ROOTFS) PREFIX=$(PREFIX) TEST_PREFIX=$(TEST_PREFIX) VENV=$(VENV)"
 
 # --- Setup -------------------------------------------------------------------
 
-setup: install firecracker check ## Install deps, fetch Firecracker, check the host
-	@echo "Next: put the guest kernel at $(KERNEL), then 'make rootfs'."
+setup: install firecracker ## Install deps, fetch Firecracker, check the host
+	@$(MAKE) --no-print-directory check || { echo; \
+	  echo "Next: put the 6.1 guest kernel at $(KERNEL) (docs/10-setup.md), run 'make rootfs',"; \
+	  echo "then 'make check' again."; exit 1; }
 
 check: ## Check the host has what emberpool needs (read-only)
 	@ok=1; \
@@ -65,8 +92,9 @@ install: ## Create the venv and install emberpool with dev dependencies
 linux-only:
 	@if [ "$(OS)" != Linux ]; then \
 	  echo "This target needs Linux with KVM; this machine is $(OS)."; \
-	  echo "Firecracker does not run on macOS. Run make inside the Linux dev VM instead"; \
-	  echo "(the repository is mounted at the same path there)."; \
+	  echo "Firecracker does not run here. Run make inside a Linux VM where this repository"; \
+	  echo "is mounted at the same path, or set DEV_VM in Makefile.local (see the top of"; \
+	  echo "this Makefile) and these targets will re-run there automatically."; \
 	  exit 1; fi
 
 firecracker: linux-only ## Put Firecracker and the jailer in FC_DIR (downloads only if needed; never overwrites)
@@ -100,7 +128,7 @@ test-all: linux-only ## Every test, as root
 # --- Run ---------------------------------------------------------------------
 
 run: linux-only ## Run CODE in a fresh sandbox, as root: make run CODE='print(2)' NETWORK=allow:pypi.org
-	$(SUDO_UV) env $(EP_ENV) python scripts/run.py '$(CODE)' '$(NETWORK)' '$(TIMEOUT)'
+	$(SUDO_UV) env $(EP_ENV) python scripts/run.py $(call quote,$(CODE)) $(call quote,$(NETWORK)) $(call quote,$(TIMEOUT))
 
 # --- Host firewall (Docker hosts) --------------------------------------------
 
@@ -130,3 +158,5 @@ clean: ## Remove caches and build artifacts in the repo
 
 distclean: clean ## Also remove the venv
 	rm -rf $(VENV)
+
+endif
