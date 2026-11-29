@@ -13,7 +13,10 @@ from emberpool import _wiring
 from emberpool._types import IsolationError
 from tests.fakes import FakeEngine, FakeExecClient, FakeNetPolicy
 
-VARS = ("FIRECRACKER", "JAILER", "KERNEL", "ROOTFS", "JAIL_BASE", "JAIL_UID", "JAIL_GID", "PREFIX")
+VARS = (
+    "FIRECRACKER", "JAILER", "KERNEL", "ROOTFS", "JAIL_BASE", "JAIL_UID", "JAIL_GID", "PREFIX",
+    "VCPUS", "MEMORY_MIB",
+)  # fmt: skip
 
 
 @pytest.fixture
@@ -50,6 +53,39 @@ def test_env_fills_unset_fields_and_defaults(env, files, tmp_path):
     assert s.firecracker == files["firecracker"] and s.rootfs == files["rootfs.ext4"]
     assert s.jail_base == tmp_path / "jails"
     assert (s.jail_uid, s.jail_gid, s.prefix) == (10123, 10123, "ep")
+    assert (s.vcpus, s.memory_mib) == (1, 512)
+
+
+def test_guest_shape_from_env_and_explicit(env):
+    env["EMBERPOOL_VCPUS"] = "2"
+    env["EMBERPOOL_MEMORY_MIB"] = "1024"
+    s = Settings().resolve(env)
+    assert (s.vcpus, s.memory_mib) == (2, 1024)
+    assert isinstance(s.vcpus, int) and isinstance(s.memory_mib, int)
+    s = Settings(vcpus=4, memory_mib=128).resolve(env)
+    assert (s.vcpus, s.memory_mib) == (4, 128)
+    env["EMBERPOOL_VCPUS"] = ""  # empty means unset: the default
+    assert Settings().resolve(env).vcpus == 1
+    assert Settings(vcpus=32, memory_mib=65536).resolve(env).memory_mib == 65536
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("vcpus", 0),
+        ("vcpus", 33),
+        ("vcpus", True),
+        ("vcpus", 1.0),
+        ("vcpus", -1),
+        ("memory_mib", 127),
+        ("memory_mib", 65537),
+        ("memory_mib", "512MiB"),
+        ("memory_mib", 512.5),
+    ],
+)
+def test_guest_shape_out_of_bounds_fails(env, field, value):
+    with pytest.raises(ValueError, match=f"settings.{field}"):
+        Settings(**{field: value}).resolve(env)
 
 
 def test_explicit_fields_win_over_env(env, files, tmp_path):
@@ -80,6 +116,15 @@ def test_missing_required_names_every_variable():
         ("EMBERPOOL_PREFIX", "xx", "prefix"),
         ("EMBERPOOL_PREFIX", "ep-toolong", "prefix"),
         ("EMBERPOOL_PREFIX", "ep-A", "prefix"),
+        ("EMBERPOOL_VCPUS", "0", "vcpus"),
+        ("EMBERPOOL_VCPUS", "64", "vcpus"),
+        ("EMBERPOOL_VCPUS", "two", "vcpus"),
+        ("EMBERPOOL_VCPUS", "-1", "vcpus"),
+        ("EMBERPOOL_VCPUS", "\u00b2", "vcpus"),
+        ("EMBERPOOL_MEMORY_MIB", "64", "memory_mib"),
+        ("EMBERPOOL_MEMORY_MIB", "1e3", "memory_mib"),
+        ("EMBERPOOL_MEMORY_MIB", "1" * 30, "memory_mib"),
+        ("EMBERPOOL_MEMORY_MIB", " 512", "memory_mib"),
     ],
 )
 def test_invalid_values_fail(env, key, value, match):

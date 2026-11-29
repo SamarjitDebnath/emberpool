@@ -6,7 +6,9 @@ import asyncio
 import os
 import shutil
 import tempfile
+import types
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,15 +22,21 @@ from emberpool._firecracker import (
     parse_http_head,
     parse_ls_sections,
 )
+from emberpool import _jailer
 from emberpool._jailer import (
+    CPU_PERIOD_US,
+    VMM_MEMORY_OVERHEAD_MIB,
+    VMM_PIDS_MAX,
     JailerConfig,
     JailLayout,
+    check_cgroup,
     create_jail,
     jailer_argv,
     remove_cgroup,
     remove_jail,
+    vmm_cgroups,
 )
-from emberpool._types import EmberpoolError, ExecResult, VMHandle
+from emberpool._types import EmberpoolError, ExecResult, IsolationError, VMHandle
 from emberpool.engine import Engine
 
 
@@ -210,6 +218,104 @@ def test_remove_jail_refuses_non_directory(short_tmp: Path) -> None:
 
 def test_remove_cgroup_without_cgroups_is_noop() -> None:
     remove_cgroup(jcfg(), "abc123")
+
+
+# -- VMM cgroup limits -----------------------------------------------------------
+
+
+def test_vmm_cgroups_derive_from_guest_shape() -> None:
+    mib = 1024 * 1024
+    assert vmm_cgroups(1, 512) == (
+        f"memory.max={(512 + VMM_MEMORY_OVERHEAD_MIB) * mib}",
+        f"cpu.max={CPU_PERIOD_US} {CPU_PERIOD_US}",
+        f"pids.max={VMM_PIDS_MAX}",
+    )
+    entries = dict(e.split("=", 1) for e in vmm_cgroups(2, 384))
+    assert int(entries["memory.max"]) == (384 + VMM_MEMORY_OVERHEAD_MIB) * mib
+    assert entries["cpu.max"] == f"{2 * CPU_PERIOD_US} {CPU_PERIOD_US}"
+    # Every value is page aligned on 4K, 16K and 64K pages, so the kernel
+    # stores it unchanged and check_cgroup can compare it exactly.
+    assert int(entries["memory.max"]) % 65536 == 0
+    # Accepted by JailerConfig and passed to the jailer one entry per --cgroup.
+    argv = jailer_argv(jcfg(cgroups=vmm_cgroups(32, 65536)), "abc123", "ep-x-ns")
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--cgroup"] == list(vmm_cgroups(32, 65536))
+    # The guest's own memory always fits under the VMM's limit.
+    assert VMM_PIDS_MAX > 32 and VMM_MEMORY_OVERHEAD_MIB > 0
+
+
+@pytest.mark.parametrize("vcpus, mem", [(0, 512), (33, 512), (True, 512), (1, 0), (1, "512"), (1, 1.5)])
+def test_vmm_cgroups_rejects_bad_shape(vcpus: object, mem: object) -> None:
+    with pytest.raises(ValueError):
+        vmm_cgroups(vcpus, mem)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def cgroup_root(short_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(_jailer, "CGROUP_ROOT", short_tmp)
+    return short_tmp
+
+
+def _fake_cgroup(root: Path, files: dict[str, str], vm_id: str = "abc123") -> Path:
+    path = root / "ep-x" / vm_id
+    path.mkdir(parents=True)
+    for name, text in files.items():
+        (path / name).write_text(text)
+    return path
+
+
+def _limits_cfg() -> JailerConfig:
+    return jcfg(cgroups=vmm_cgroups(2, 384), parent_cgroup="ep-x")
+
+
+def _as_files(cfg: JailerConfig) -> dict[str, str]:
+    return {e.split("=", 1)[0]: e.split("=", 1)[1] + "\n" for e in cfg.cgroups}
+
+
+def test_check_cgroup_accepts_matching_limits(cgroup_root: Path) -> None:
+    cfg = _limits_cfg()
+    path = _fake_cgroup(cgroup_root, {**_as_files(cfg), "cgroup.procs": "7\n4242\n"})
+    assert _jailer.cgroup_path(cfg, "abc123") == path
+    assert check_cgroup(cfg, "abc123", 4242) == []
+
+
+def test_check_cgroup_without_cgroups_is_empty(cgroup_root: Path) -> None:
+    assert check_cgroup(jcfg(), "abc123", 1) == []
+
+
+def test_check_cgroup_reports_every_problem(cgroup_root: Path) -> None:
+    cfg = _limits_cfg()
+    files = _as_files(cfg)
+    files["memory.max"] = "max\n"  # limit not applied
+    del files["cpu.max"]  # missing file
+    _fake_cgroup(cgroup_root, {**files, "cgroup.procs": "7\n"})
+    problems = check_cgroup(cfg, "abc123", 4242)
+    assert len(problems) == 3
+    assert any(p.startswith("memory.max is 'max'") for p in problems)
+    assert any(p.startswith("cpu.max: cannot read") for p in problems)
+    assert any("4242 is not in the cgroup" in p for p in problems)
+
+
+def test_check_cgroup_missing_cgroup(cgroup_root: Path) -> None:
+    problems = check_cgroup(_limits_cfg(), "abc123", 4242)
+    assert len(problems) == 4 and all("cannot read" in p for p in problems)
+
+
+def test_check_cgroup_validates_vm_id(cgroup_root: Path) -> None:
+    with pytest.raises(ValueError):
+        check_cgroup(_limits_cfg(), "../x", 1)
+
+
+def test_engine_check_cgroup_fails_closed(cgroup_root: Path, short_tmp: Path) -> None:
+    cfg = replace(fcfg(short_tmp / "j"), jailer=replace(_limits_cfg(), chroot_base=short_tmp / "j"))
+    engine = FirecrackerEngine(cfg)
+    vm = fc._VM(cfg.jailer.layout("abc123"), "ep-x-ns")
+    vm.proc = types.SimpleNamespace(pid=4242)  # type: ignore[assignment]
+    files = _as_files(cfg.jailer)
+    path = _fake_cgroup(cgroup_root, {**files, "cgroup.procs": "4242\n"})
+    engine._check_cgroup(vm)  # all in place
+    (path / "pids.max").write_text("max\n")
+    with pytest.raises(IsolationError, match="pids.max is 'max'"):
+        engine._check_cgroup(vm)
 
 
 def test_jail_layout_direct_validation() -> None:

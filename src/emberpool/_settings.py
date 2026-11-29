@@ -13,6 +13,8 @@ raise ValueError before anything is created (fail closed).
     jail_uid        EMBERPOOL_JAIL_UID     10123
     jail_gid        EMBERPOOL_JAIL_GID     10123
     prefix          EMBERPOOL_PREFIX       ep
+    vcpus           EMBERPOOL_VCPUS        1
+    memory_mib      EMBERPOOL_MEMORY_MIB   512
 """
 
 from __future__ import annotations
@@ -35,12 +37,16 @@ _ENV = {
     "jail_uid": "EMBERPOOL_JAIL_UID",
     "jail_gid": "EMBERPOOL_JAIL_GID",
     "prefix": "EMBERPOOL_PREFIX",
+    "vcpus": "EMBERPOOL_VCPUS",
+    "memory_mib": "EMBERPOOL_MEMORY_MIB",
 }
 _DEFAULTS: dict[str, object] = {
     "jail_base": Path("/srv/jailer"),
     "jail_uid": 10123,
     "jail_gid": 10123,
     "prefix": "ep",
+    "vcpus": 1,
+    "memory_mib": 512,
 }
 _FILES = ("firecracker", "jailer", "kernel", "rootfs")
 _EXECUTABLES = ("firecracker", "jailer")
@@ -48,6 +54,9 @@ _EXECUTABLES = ("firecracker", "jailer")
 # and plain. Interface names are "<prefix>-h<N>", at most 15 characters.
 _PREFIX_RE = re.compile(r"ep(-[a-z0-9]{1,5})?")
 _MAX_ID = 2**31 - 1
+# Guest shape. Firecracker allows at most 32 vCPUs; below 128 MiB the guest
+# kernel and agent do not fit, and 64 GiB is far beyond one run's needs.
+_SIZES = {"vcpus": (1, 32), "memory_mib": (128, 65536)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +70,10 @@ class Settings:
     jail_uid, jail_gid:  identity the VMM runs as (never 0).
     prefix:              start of every namespace, interface, nftables table
                          and cgroup name, so pools on one host stay apart.
+    vcpus:               guest vCPUs (1-32). The VMM's cgroup gets as many
+                         CPUs' worth of time.
+    memory_mib:          guest memory in MiB (128-65536). The VMM's cgroup
+                         memory limit is this plus a fixed VMM overhead.
     """
 
     firecracker: Path | None = None
@@ -71,6 +84,8 @@ class Settings:
     jail_uid: int | None = None
     jail_gid: int | None = None
     prefix: str | None = None
+    vcpus: int | None = None
+    memory_mib: int | None = None
 
     def resolve(self, environ: Mapping[str, str] | None = None) -> Settings:
         """A copy with every unset field filled from the environment (then the
@@ -128,6 +143,15 @@ class Settings:
                 value = int(value)
             if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= _MAX_ID:
                 raise ValueError(f"settings.{name} must be a positive id, never root: {value!r}")
+            ids[name] = value
+        for name, (lo, hi) in _SIZES.items():
+            value = getattr(self, name)
+            if isinstance(value, str):
+                if not (value.isascii() and value.isdigit() and len(value) <= 6):
+                    raise ValueError(f"settings.{name} must be a number: {value!r}")
+                value = int(value)
+            if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+                raise ValueError(f"settings.{name} must be an int in {lo}..{hi}: {value!r}")
             ids[name] = value
         prefix = self.prefix
         if not isinstance(prefix, str) or _PREFIX_RE.fullmatch(prefix) is None:
