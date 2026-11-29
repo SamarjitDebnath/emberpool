@@ -291,6 +291,8 @@ async def _make_workdir(ledger: Ledger, base: Path, prefix: str) -> Path:
 async def _sweep(ledger: Ledger, what: str) -> None:
     """Remove every live ledger record from the host, keep what fails."""
     report = await recover(ledger.live, base=ledger.base)
+    if ledger.closed:  # the caller was cancelled and moved on; the next start recovers
+        return
     ledger.reset(report.failed_entries)
     if report.removed or report.failed or report.rejected or ledger.rejected:
         log.warning("%s for prefix %r: %s", what, ledger.prefix, report.summary())

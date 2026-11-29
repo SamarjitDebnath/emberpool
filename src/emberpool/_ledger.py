@@ -398,6 +398,10 @@ class Ledger:
     # -- records -------------------------------------------------------------
 
     @property
+    def closed(self) -> bool:
+        return self._lock_fd is None
+
+    @property
     def live(self) -> list[Entry]:
         return list(self._live)
 
