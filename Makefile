@@ -20,6 +20,8 @@ KERNEL     ?= $(FC_DIR)/Image
 ROOTFS     ?= $(FC_DIR)/ep-exec-rootfs.ext4
 JAIL_BASE  ?= /srv/jailer
 PREFIX     ?= ep
+# Where `make setup` (emberpool setup) installs, and `make teardown` removes.
+SETUP_DIR  ?= /var/lib/emberpool
 TEST_PREFIX ?= ep-test
 
 # A private venv per checkout, so tests never import another checkout's code.
@@ -32,6 +34,9 @@ SUDO_UV := sudo env PATH="$$PATH" UV_PROJECT_ENVIRONMENT=$(VENV) PYTHONDONTWRITE
 EP_ENV := EMBERPOOL_FIRECRACKER=$(FC_DIR)/firecracker EMBERPOOL_JAILER=$(FC_DIR)/jailer \
           EMBERPOOL_KERNEL=$(KERNEL) EMBERPOOL_ROOTFS=$(ROOTFS) \
           EMBERPOOL_JAIL_BASE=$(JAIL_BASE) EMBERPOOL_PREFIX=$(PREFIX)
+# Settings `make check` checks: the dev files in FC_DIR by default. Use
+# `make check CHECK_ENV=` to check what `make setup` installed instead.
+CHECK_ENV ?= $(EP_ENV)
 # Inputs for the vm-marked tests.
 TEST_ENV := EMBERPOOL_TEST_PREFIX=$(TEST_PREFIX) EMBERPOOL_FC_DIR=$(FC_DIR) EMBERPOOL_TEST_ROOTFS=$(ROOTFS)
 
@@ -44,7 +49,7 @@ TIMEOUT ?= 30
 quote = '$(subst ','\'',$(1))'
 
 # Targets that need Linux with KVM (directly or through a dependency).
-LINUX_GOALS := setup check firecracker rootfs vm-test test-all run firewall-show firewall-allow leftovers
+LINUX_GOALS := setup check teardown firecracker rootfs vm-test test-all run firewall-show firewall-allow leftovers
 GOALS       := $(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))
 DELEGATE    := $(if $(filter-out Linux,$(OS)),$(if $(strip $(DEV_VM)),$(filter $(LINUX_GOALS),$(GOALS))))
 
@@ -59,7 +64,7 @@ $(firstword $(GOALS)):
 $(wordlist 2,100,$(GOALS)): ; @:
 else
 
-.PHONY: help setup check install linux-only firecracker rootfs test vm-test test-all run \
+.PHONY: help setup check teardown install linux-only firecracker rootfs test vm-test test-all run \
         firewall-show firewall-allow leftovers clean distclean
 
 help: ## List targets
@@ -69,22 +74,14 @@ help: ## List targets
 
 # --- Setup -------------------------------------------------------------------
 
-setup: install firecracker ## Install deps, fetch Firecracker, check the host
-	@$(MAKE) --no-print-directory check || { echo; \
-	  echo "Next: put the 6.1 guest kernel at $(KERNEL) (docs/10-setup.md), run 'make rootfs',"; \
-	  echo "then 'make check' again."; exit 1; }
+setup: linux-only install ## emberpool setup into SETUP_DIR: Firecracker, kernel, guest image, config (root)
+	$(SUDO_UV) python -m emberpool.cli setup --dir $(SETUP_DIR)
 
-check: ## Check the host has what emberpool needs (read-only)
-	@ok=1; \
-	[ "$$(uname -s)" = Linux ] || { echo "missing: Linux host"; ok=0; }; \
-	[ -e /dev/kvm ] || { echo "missing: /dev/kvm"; ok=0; }; \
-	for t in uv ip nft e2fsck debugfs dumpe2fs setpriv cp mkfs.ext4; do \
-	  command -v $$t >/dev/null || { echo "missing tool: $$t"; ok=0; }; done; \
-	for f in $(FC_DIR)/firecracker $(FC_DIR)/jailer; do \
-	  [ -x $$f ] || { echo "missing: $$f (make firecracker)"; ok=0; }; done; \
-	[ -f $(KERNEL) ] || { echo "missing: $(KERNEL) (6.1 guest kernel, see docs/10-setup.md)"; ok=0; }; \
-	[ -f $(ROOTFS) ] || { echo "missing: $(ROOTFS) (make rootfs)"; ok=0; }; \
-	if [ $$ok = 1 ]; then echo "host OK"; else exit 1; fi
+check: linux-only install ## Check the host can run a pool, as root (read-only; emberpool check)
+	$(SUDO_UV) env $(CHECK_ENV) python -m emberpool.cli check --prefix $(PREFIX)
+
+teardown: linux-only install ## Recover PREFIX's leftovers, then remove SETUP_DIR (root; emberpool teardown)
+	$(SUDO_UV) python -m emberpool.cli teardown --dir $(SETUP_DIR) --prefix $(PREFIX)
 
 install: ## Create the venv and install emberpool with dev dependencies
 	$(UV) sync
@@ -109,8 +106,8 @@ firecracker: linux-only ## Put Firecracker and the jailer in FC_DIR (downloads o
 	  else install -m 0755 $$rel/$$b-$(FC_VERSION)-$(ARCH) $(FC_DIR)/$$b; echo "install: $(FC_DIR)/$$b"; fi; done; \
 	$(FC_DIR)/firecracker --version | head -1
 
-rootfs: linux-only ## Build the guest image with the agent (needs root and docker)
-	sudo scripts/build-rootfs.sh $(ROOTFS)
+rootfs: linux-only install ## Build the guest image with the agent at ROOTFS (root; no docker)
+	$(SUDO_UV) python -m emberpool.cli build-rootfs $(ROOTFS)
 
 # --- Tests -------------------------------------------------------------------
 
