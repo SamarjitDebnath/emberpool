@@ -52,6 +52,11 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("setup", help="install binaries, kernel and guest image (root)")
     dir_arg(p, str(_settings.DEFAULT_DIR))
     p.add_argument("--force", action="store_true", help="download and rebuild everything")
+    p.add_argument(
+        "--kernel", metavar="URL_OR_FILE",
+        help="take the guest kernel from this https mirror or absolute file path instead of "
+        "the pinned URL; it must still match the pinned SHA256",
+    )
 
     p = sub.add_parser("check", help="check this host can run a pool")
     dir_arg(p, None)
@@ -95,7 +100,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "setup":
-            asyncio.run(_setup.setup(_setup.Layout(_abs(args.dir)), force=args.force))
+            asyncio.run(
+                _setup.setup(_setup.Layout(_abs(args.dir)), force=args.force, kernel_source=args.kernel)
+            )
             print("setup done; next: sudo emberpool check")
             return 0
         if args.command == "check":

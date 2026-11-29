@@ -33,6 +33,8 @@ sudo emberpool teardown   # remove what setup created, after crash recovery for 
 
 `setup` downloads Firecracker v1.18.0, the 6.1 guest kernel this project verified, and the Alpine minirootfs, and checks each against a SHA256 pinned in the package; a mismatch fails and nothing unverified is used. It builds the guest image without Docker and without mounting anything (the root filesystem is assembled in a folder and written with `mkfs.ext4 -d`), with the guest agent and init taken from the installed package. Running it again keeps files that are already correct.
 
+The guest kernel is pinned to a build in Firecracker's CI storage. If that URL ever disappears, `sudo emberpool setup --kernel <https-mirror-or-absolute-file>` takes the same kernel from a mirror or a local copy; it must still match the pinned SHA256, so nothing unverified can be used.
+
 It writes `/var/lib/emberpool/config.json`, which `Settings` reads after the `EMBERPOOL_*` environment variables and before the defaults. Point `EMBERPOOL_CONFIG` at another file to use it instead. The file must be strict JSON, owned by root or the current user and writable only by its owner, or it is refused.
 
 The numbered sections below are the manual path, for development or for hosts where you build the parts yourself.

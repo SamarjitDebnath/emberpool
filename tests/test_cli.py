@@ -596,3 +596,44 @@ def test_python_m_cli_help():
         assert cmd in r.stdout
     r = subprocess.run([sys.executable, "-m", "emberpool.cli"], capture_output=True, timeout=60)
     assert r.returncode == 2
+
+
+# -- kernel from a mirror or a local file ---------------------------------------------
+
+
+async def test_kernel_from_mirror_is_verified(layout):
+    net = Net()
+    net.content["https://mirror.test/Image"] = KERNEL
+    await do_setup(layout, net=net, kernel_source="https://mirror.test/Image")
+    assert "https://mirror.test/Image" in net.calls and "https://ci.test/Image" not in net.calls
+    assert layout.kernel.read_bytes() == KERNEL
+
+
+async def test_kernel_mirror_with_other_content_fails_closed(layout):
+    net = Net()
+    net.content["https://mirror.test/Image"] = KERNEL + b"tampered"
+    with pytest.raises(_setup.SetupError, match="SHA256 mismatch"):
+        await do_setup(layout, net=net, kernel_source="https://mirror.test/Image")
+    assert not layout.kernel.exists()
+
+
+async def test_kernel_from_local_file(layout, tmp_path):
+    src = tmp_path / "Image"
+    src.write_bytes(KERNEL)
+    net, _host, _lines = await do_setup(layout, kernel_source=str(src))
+    assert "https://ci.test/Image" not in net.calls
+    assert layout.kernel.read_bytes() == KERNEL
+
+
+@pytest.mark.parametrize("bad", ["relative/Image", "http://insecure.test/Image"])
+async def test_kernel_source_must_be_https_or_absolute(layout, bad):
+    with pytest.raises(_setup.SetupError, match="https URL or an absolute path"):
+        await do_setup(layout, kernel_source=bad)
+
+
+async def test_kernel_local_file_with_other_content_fails_closed(layout, tmp_path):
+    src = tmp_path / "Image"
+    src.write_bytes(b"not the pinned kernel")
+    with pytest.raises(_setup.SetupError, match="SHA256 mismatch"):
+        await do_setup(layout, kernel_source=str(src))
+    assert not layout.kernel.exists()

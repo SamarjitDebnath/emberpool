@@ -399,11 +399,14 @@ async def setup(
     say: Say = print,
     pins: Mapping[str, ArchPins] | None = None,
     checks: bool = True,
+    kernel_source: str | None = None,
 ) -> None:
     """Install binaries, kernel and guest image into `layout.dir` and write
     its config. Idempotent: a file whose hash (or build stamp) is right is
     kept; `force` rebuilds everything. `checks=False` skips the platform,
-    root and host-tool checks (unit tests only)."""
+    root and host-tool checks (unit tests only). `kernel_source` takes the
+    guest kernel from another https URL (a mirror) or a local file instead of
+    the pinned URL; it must still match the pinned SHA256."""
     if checks:
         _require_platform()
         _require_root()
@@ -423,7 +426,7 @@ async def setup(
     layout.build.mkdir(mode=0o700)
     try:
         await _install_firecracker(layout, p, arch, force=force, fetch=fetch, say=say)
-        await _install_kernel(layout, p, force=force, fetch=fetch, say=say)
+        await _install_kernel(layout, p, force=force, fetch=fetch, say=say, source=kernel_source)
         stamp = _rootfs_stamp(p, False)
         if not force and _stamp_ok(layout, stamp):
             say(f"keep:    {layout.rootfs}")
@@ -503,15 +506,46 @@ def _tar_members(tgz: Path, names: list[str]) -> dict[str, bytes]:
     return out
 
 
-async def _install_kernel(layout: Layout, p: ArchPins, *, force: bool, fetch: Fetch, say: Say) -> None:
+async def _install_kernel(
+    layout: Layout, p: ArchPins, *, force: bool, fetch: Fetch, say: Say, source: str | None = None
+) -> None:
     if not force and await asyncio.to_thread(_sha_ok, layout.kernel, p.kernel.sha256):
         say(f"keep:    {layout.kernel}")
         return
     tmp = layout.build / "Image"
-    await fetch_verified(fetch, p.kernel, tmp)
+    if source is None:
+        await fetch_verified(fetch, p.kernel, tmp)
+    elif source.startswith("https://"):
+        # A mirror of the same kernel: same hash and size limit, other URL.
+        await fetch_verified(fetch, Pin(source, p.kernel.sha256, p.kernel.max_bytes), tmp)
+    else:
+        await asyncio.to_thread(_copy_verified, Path(source), p.kernel, tmp)
     os.chmod(tmp, 0o644)
     os.replace(tmp, layout.kernel)
     say(f"install: {layout.kernel}")
+
+
+def _copy_verified(src: Path, pin: Pin, dest: Path) -> None:
+    """Copy a local kernel file and check it against the pinned SHA256; on a
+    mismatch nothing is kept and SetupError is raised."""
+    if not src.is_absolute():
+        raise SetupError(f"--kernel must be an https URL or an absolute path: {src}")
+    st = src.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise SetupError(f"--kernel is not a regular file: {src}")
+    if st.st_size > pin.max_bytes:
+        raise SetupError(f"--kernel is larger than {pin.max_bytes} bytes: {src}")
+    try:
+        shutil.copyfile(src, dest)
+        got = sha256_file(dest)
+        if got != pin.sha256:
+            raise SetupError(
+                f"SHA256 mismatch for {src}: expected the pinned {pin.sha256}, got {got}"
+            )
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(dest)
+        raise
 
 
 # -- guest image -----------------------------------------------------------------
