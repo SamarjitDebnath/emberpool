@@ -6,7 +6,9 @@ SHELL := /bin/bash
 
 # --- Paths and versions (override on the command line: make vm-test FC_DIR=/opt/fc) ---
 FC_VERSION ?= v1.18.0
-ARCH       := $(shell uname -m)
+# Firecracker names its release builds x86_64 and aarch64; macOS reports arm64.
+ARCH       := $(subst arm64,aarch64,$(shell uname -m))
+OS         := $(shell uname -s)
 FC_DIR     ?= $(HOME)/fc
 KERNEL     ?= $(FC_DIR)/Image
 ROOTFS     ?= $(FC_DIR)/ep-exec-rootfs.ext4
@@ -32,7 +34,7 @@ CODE    ?= print(1 + 1)
 NETWORK ?= deny
 TIMEOUT ?= 30
 
-.PHONY: help setup check install firecracker rootfs test vm-test test-all run \
+.PHONY: help setup check install linux-only firecracker rootfs test vm-test test-all run \
         firewall-show firewall-allow leftovers clean distclean
 
 help: ## List targets
@@ -60,7 +62,14 @@ check: ## Check the host has what emberpool needs (read-only)
 install: ## Create the venv and install emberpool with dev dependencies
 	$(UV) sync
 
-firecracker: ## Put Firecracker and the jailer in FC_DIR (downloads only if needed; never overwrites)
+linux-only:
+	@if [ "$(OS)" != Linux ]; then \
+	  echo "This target needs Linux with KVM; this machine is $(OS)."; \
+	  echo "Firecracker does not run on macOS. Run make inside the Linux dev VM instead"; \
+	  echo "(the repository is mounted at the same path there)."; \
+	  exit 1; fi
+
+firecracker: linux-only ## Put Firecracker and the jailer in FC_DIR (downloads only if needed; never overwrites)
 	@set -euo pipefail; mkdir -p $(FC_DIR); \
 	rel=$(FC_DIR)/release-$(FC_VERSION)-$(ARCH); tmp=""; \
 	if [ ! -d $$rel ] && { [ ! -x $(FC_DIR)/firecracker ] || [ ! -x $(FC_DIR)/jailer ]; }; then \
@@ -72,7 +81,7 @@ firecracker: ## Put Firecracker and the jailer in FC_DIR (downloads only if need
 	  else install -m 0755 $$rel/$$b-$(FC_VERSION)-$(ARCH) $(FC_DIR)/$$b; echo "install: $(FC_DIR)/$$b"; fi; done; \
 	$(FC_DIR)/firecracker --version | head -1
 
-rootfs: ## Build the guest image with the agent (needs root and docker)
+rootfs: linux-only ## Build the guest image with the agent (needs root and docker)
 	sudo scripts/build-rootfs.sh $(ROOTFS)
 
 # --- Tests -------------------------------------------------------------------
@@ -80,25 +89,25 @@ rootfs: ## Build the guest image with the agent (needs root and docker)
 test: ## Unit tests (no root; vm tests skip)
 	EMBERPOOL_TEST_PREFIX=$(TEST_PREFIX) $(UV) run pytest -q $(PYTEST_ARGS)
 
-vm-test: ## Only the vm-marked tests, as root (boots real VMs)
+vm-test: linux-only ## Only the vm-marked tests, as root (boots real VMs)
 	$(SUDO_UV) env $(TEST_ENV) pytest -q -p no:cacheprovider -m vm $(PYTEST_ARGS)
 	@$(MAKE) --no-print-directory leftovers
 
-test-all: ## Every test, as root
+test-all: linux-only ## Every test, as root
 	$(SUDO_UV) env $(TEST_ENV) pytest -q -p no:cacheprovider $(PYTEST_ARGS)
 	@$(MAKE) --no-print-directory leftovers
 
 # --- Run ---------------------------------------------------------------------
 
-run: ## Run CODE in a fresh sandbox, as root: make run CODE='print(2)' NETWORK=allow:pypi.org
+run: linux-only ## Run CODE in a fresh sandbox, as root: make run CODE='print(2)' NETWORK=allow:pypi.org
 	$(SUDO_UV) env $(EP_ENV) python scripts/run.py '$(CODE)' '$(NETWORK)' '$(TIMEOUT)'
 
 # --- Host firewall (Docker hosts) --------------------------------------------
 
-firewall-show: ## Show the DOCKER-USER chain
+firewall-show: linux-only ## Show the DOCKER-USER chain
 	sudo iptables -S DOCKER-USER
 
-firewall-allow: ## Let PREFIX's sandbox uplinks through Docker's firewall (changes the host)
+firewall-allow: linux-only ## Let PREFIX's sandbox uplinks through Docker's firewall (changes the host)
 	@for d in -i -o; do \
 	  sudo iptables -C DOCKER-USER $$d $(PREFIX)-h+ -j ACCEPT 2>/dev/null || \
 	  sudo iptables -I DOCKER-USER $$d $(PREFIX)-h+ -j ACCEPT; done
