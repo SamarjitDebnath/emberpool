@@ -18,28 +18,53 @@ What has to agree, and where it is set here:
 Shutdown order is the reverse of start: the pool (inside) destroys its VMs,
 then the tracer stops reading, then the network policy removes its table and
 namespaces, then the workdir goes.
+
+Crash recovery (_ledger.py): before anything is started, the ledger for the
+prefix is locked in the jail base, and whatever a dead pool left behind is
+removed by exact name. While the pool runs, the engine and network policy
+record each resource in the ledger: before it is created where its name is
+known in advance (table, VM namespace and veth, VM jail and cgroup, template
+jail and cgroup, workdir), and right after otherwise. The remaining windows,
+in which a crash leaves something unrecorded:
+
+- a template namespace, between `ip netns add` and the end of its setup
+  (its name is chosen inside HostNetPolicy);
+- a VMM pid, between spawn and the end of restore. Recovery still finds that
+  process by its recorded vm id and jail, so only a pid lookup is skipped.
+
+A clean shutdown removes the ledger. If anything is still recorded at exit,
+it is removed the same way before the ledger goes; what cannot be removed
+stays recorded for the next start.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
+import os
+import secrets
 import shutil
-import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from emberpool import trace as _tr
 from emberpool._firecracker import FirecrackerConfig, FirecrackerEngine
-from emberpool._jailer import JailerConfig
+from emberpool._jailer import CGROUP_ROOT, JailerConfig, JailLayout
+from emberpool._ledger import Entry, Ledger, is_vmm, recover
+from emberpool._names import validate_vm_id
 from emberpool._resolver import Lookup
 from emberpool._settings import Settings
-from emberpool._types import IsolationError
+from emberpool._types import IsolationError, NetHandle, NetworkPolicy, Template, VMHandle
+from emberpool.engine import ExecClient
 from emberpool.exec_client import VsockExecClient
 from emberpool.netpolicy import DEFAULT_TABLE, HostNetPolicy
 from emberpool.trace import NflogReader, TraceWriter
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "Backends",
@@ -103,6 +128,181 @@ def settings_backends(settings: Settings) -> AbstractAsyncContextManager[Backend
     return real_backends(cfg, prefix=settings.prefix, table=table_name(settings.prefix))
 
 
+# -- ledger recording ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _RecordedJailerConfig(JailerConfig):
+    """JailerConfig that reports each vm id before its jail is laid out. The
+    engine lays out a jail before creating it, so this records the template
+    VM's jail, whose id the engine picks itself."""
+
+    on_layout: Callable[[str], None] | None = field(default=None, compare=False, repr=False)
+
+    def layout(self, vm_id: str) -> JailLayout:
+        if self.on_layout is not None:
+            self.on_layout(validate_vm_id(vm_id))
+        return super().layout(vm_id)
+
+
+class _RecordedEngine(FirecrackerEngine):
+    """FirecrackerEngine that records jails, cgroups and VMM pids in the ledger."""
+
+    def __init__(self, config: FirecrackerConfig, exec_client: ExecClient | None, ledger: Ledger) -> None:
+        self._ledger = ledger
+        jail = config.jailer
+        recorded = _RecordedJailerConfig(
+            **{f.name: getattr(jail, f.name) for f in fields(JailerConfig)},
+            on_layout=self._record_jail,
+        )
+        super().__init__(replace(config, jailer=recorded), exec_client)
+
+    def _jail_entries(self, vm_id: str) -> list[Entry]:
+        jail = self.config.jailer
+        entries = [Entry.jail(vm_id, jail.exec_name)]
+        if jail.cgroups:  # the jailer makes a cgroup only when limits are set
+            entries.append(Entry.cgroup(jail.parent_cgroup, vm_id))
+        return entries
+
+    def _record_jail(self, vm_id: str) -> None:
+        for entry in self._jail_entries(vm_id):
+            self._ledger.add(entry)
+
+    def _release_gone(self, vm_id: str, pid: int | None = None) -> None:
+        """Release the records of `vm_id` whose resource the host no longer has."""
+        jail = self.config.jailer
+        parent = jail.parent_cgroup if jail.cgroups else None
+        if pid is not None and not is_vmm(pid, vm_id, jail.chroot_base, cgroup_parent=parent):
+            self._ledger.release(Entry.vmm(pid, vm_id))
+        if vm_id in self.tracked():
+            return  # still the engine's: its jail and cgroup stay
+        for entry in self._jail_entries(vm_id):
+            if entry.kind == "jail":
+                path = jail.layout(vm_id).id_dir
+            else:
+                path = CGROUP_ROOT / jail.parent_cgroup / vm_id
+            if not os.path.lexists(path):
+                self._ledger.release(entry)
+
+    async def build_template(self, workdir: Path, netns: str) -> Template:
+        before = {e.get("vm_id") for e in self._ledger.live if e.kind == "jail"}
+        try:
+            return await super().build_template(workdir, netns)
+        finally:
+            for entry in self._ledger.live:
+                if entry.kind == "jail" and entry.get("vm_id") not in before:
+                    self._release_gone(entry.get("vm_id"))
+
+    async def restore(self, template: Template, vm_id: str, netns: str) -> VMHandle:
+        self._record_jail(validate_vm_id(vm_id))
+        try:
+            handle = await super().restore(template, vm_id, netns)
+        except BaseException:
+            self._release_gone(vm_id)
+            raise
+        try:
+            self._ledger.add(Entry.vmm(handle.pid, vm_id))
+        except BaseException as e:
+            await asyncio.shield(super().cleanup(handle))
+            self._release_gone(vm_id)
+            raise IsolationError(f"could not record VM {vm_id} in the ledger: {e}") from e
+        return handle
+
+    async def kill(self, vm: VMHandle) -> None:
+        await super().kill(vm)
+        self._release_gone(vm.vm_id, vm.pid)
+
+    async def cleanup(self, vm: VMHandle) -> None:
+        await super().cleanup(vm)
+        self._release_gone(vm.vm_id, vm.pid)
+
+
+class _RecordedNetPolicy(HostNetPolicy):
+    """HostNetPolicy that records its table, namespaces and veths in the ledger."""
+
+    def __init__(self, *, ledger: Ledger, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._ledger = ledger
+
+    async def start(self) -> None:
+        entry = Entry.table(self.table)
+        added = self._ledger.add(entry)
+        try:
+            await super().start()
+        except BaseException:
+            # start() removes what it made; a table that already existed was
+            # not ours and must never be recovered.
+            if added:
+                self._ledger.release(entry)
+            raise
+
+    async def close(self) -> None:
+        await super().close()  # raises if anything could not be removed
+        for entry in self._ledger.live:
+            if entry.kind in ("table", "netns", "link"):
+                self._ledger.release(entry)
+
+    async def setup(self, vm_id: str, index: int, policy: NetworkPolicy) -> NetHandle:
+        names = self._names(vm_id, index)
+        await self.start()
+        self._ledger.add(Entry.netns(names.netns))
+        self._ledger.add(Entry.link(names.veth_host))
+        return await super().setup(vm_id, index, policy)
+
+    async def teardown(self, handle: NetHandle) -> None:
+        await super().teardown(handle)
+        self._ledger.release(Entry.netns(handle.netns))
+        self._ledger.release(Entry.link(handle.veth_host))
+
+    def template_netns(self) -> AbstractAsyncContextManager[str]:
+        return self._recorded_template_netns()
+
+    @asynccontextmanager
+    async def _recorded_template_netns(self) -> AsyncIterator[str]:
+        entry: Entry | None = None
+        async with super().template_netns() as ns:
+            entry = Entry.netns(ns)
+            self._ledger.add(entry)
+            yield ns
+        # Reached only when the namespace was removed without an error.
+        self._ledger.release(entry)
+
+
+async def _make_workdir(ledger: Ledger, base: Path, prefix: str) -> Path:
+    """Record, then create, a fresh template workdir in `base`. A name that
+    already exists is never adopted."""
+    for _ in range(8):
+        name = f"{prefix}-pool-{secrets.token_hex(6)}"
+        entry = Entry.workdir(name)
+        ledger.add(entry)
+        try:
+            await asyncio.to_thread(os.mkdir, base / name, 0o700)
+        except FileExistsError:
+            ledger.release(entry)
+            continue
+        except BaseException:
+            if not os.path.lexists(base / name):
+                ledger.release(entry)
+            raise
+        return base / name
+    raise IsolationError(f"could not make a unique workdir in {base}")
+
+
+async def _sweep(ledger: Ledger, what: str) -> None:
+    """Remove every live ledger record from the host, keep what fails."""
+    report = await recover(ledger.live, base=ledger.base)
+    if ledger.closed:  # the caller was cancelled and moved on; the next start recovers
+        return
+    ledger.reset(report.failed_entries)
+    if report.removed or report.failed or report.rejected or ledger.rejected:
+        log.warning("%s for prefix %r: %s", what, ledger.prefix, report.summary())
+    for line in ledger.rejected:
+        log.warning("ledger %s: rejected %s", ledger.path, line)
+    ledger.rejected = []
+    if report.failed:
+        raise IsolationError(f"{what} incomplete for prefix {ledger.prefix!r}: {report.summary()}")
+
+
 @asynccontextmanager
 async def real_backends(
     engine_config: FirecrackerConfig,
@@ -112,9 +312,11 @@ async def real_backends(
     lookup: Lookup | None = None,
     nflog_netns: str | None = None,
 ) -> AsyncIterator[Backends]:
-    """Start the network policy and the trace reader, make a template workdir,
-    and yield the backends. Any start failure releases what was started and
-    raises (IsolationError for isolation steps).
+    """Recover what a dead pool with this prefix left behind, start the network
+    policy and the trace reader, make a template workdir, and yield the
+    backends. Any start failure releases what was started and raises
+    (IsolationError for isolation steps, LedgerBusy if another live pool uses
+    this prefix).
 
     prefix:      start of every namespace and interface name.
     table:       the host nftables table name.
@@ -124,23 +326,35 @@ async def real_backends(
                  namespace). The log reader binds there.
     """
     jail = engine_config.jailer
-    exec_client = VsockExecClient()
-    engine = FirecrackerEngine(engine_config, exec_client)
-    netpolicy = HostNetPolicy(
-        prefix=prefix,
-        table=table,
-        nflog_group=_tr.NFLOG_GROUP,
-        lookup=lookup,
-        tap_owner=(jail.uid, jail.gid),
-    )
-    async with netpolicy:
-        tracer = TraceWriter(netpolicy.events(), NflogReader(_tr.NFLOG_GROUP, netns=nflog_netns))
-        async with tracer:
-            await asyncio.to_thread(jail.chroot_base.mkdir, 0o755, True, True)
-            workdir = Path(
-                await asyncio.to_thread(tempfile.mkdtemp, prefix=f"{prefix}-pool-", dir=jail.chroot_base)
-            )
-            try:
-                yield Backends(engine, netpolicy, exec_client, tracer, workdir)
-            finally:
-                await asyncio.shield(asyncio.to_thread(shutil.rmtree, workdir, True))
+    await asyncio.to_thread(jail.chroot_base.mkdir, 0o755, True, True)
+    ledger = await asyncio.to_thread(Ledger.acquire, jail.chroot_base, prefix)
+    try:
+        if ledger.stale or ledger.rejected:
+            await _sweep(ledger, "crash recovery")
+        exec_client = VsockExecClient()
+        engine = _RecordedEngine(engine_config, exec_client, ledger)
+        netpolicy = _RecordedNetPolicy(
+            ledger=ledger,
+            prefix=prefix,
+            table=table,
+            nflog_group=_tr.NFLOG_GROUP,
+            lookup=lookup,
+            tap_owner=(jail.uid, jail.gid),
+        )
+        async with netpolicy:
+            tracer = TraceWriter(netpolicy.events(), NflogReader(_tr.NFLOG_GROUP, netns=nflog_netns))
+            async with tracer:
+                workdir = await _make_workdir(ledger, jail.chroot_base, prefix)
+                try:
+                    yield Backends(engine, netpolicy, exec_client, tracer, workdir)
+                finally:
+                    await asyncio.shield(asyncio.to_thread(shutil.rmtree, workdir, True))
+                    if not os.path.lexists(workdir):
+                        ledger.release(Entry.workdir(workdir.name))
+    finally:
+        try:
+            if ledger.live:
+                with contextlib.suppress(IsolationError):  # logged; kept for the next start
+                    await asyncio.shield(_sweep(ledger, "shutdown sweep"))
+        finally:
+            ledger.close()

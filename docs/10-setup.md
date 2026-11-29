@@ -219,6 +219,9 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 ### 8. Operations
 
 - [ ] Restarts rebuild the template snapshot automatically; nothing persists between pool lifetimes.
-- [ ] After a crash (the process killed before it could tear down), the next start may refuse because the `emberpool` table or `ep-` namespaces still exist. List them with `make leftovers`, then remove each one by its exact name (`nft delete table inet emberpool`, `ip netns del <name>`) and delete leftover jail folders under `EMBERPOOL_JAIL_BASE`. Never delete by wildcard.
+- [ ] Crash recovery is automatic. A running pool records every host resource it creates (its nftables table, namespaces, veths, jail folders, cgroups, Firecracker processes and template folder) in `<EMBERPOOL_JAIL_BASE>/<prefix>.ledger`, and holds a lock on `<prefix>.ledger.lock` while it runs. If the process is killed before it can tear down, the next start with the same prefix finds the ledger unlocked and removes each recorded resource by its exact name before it starts anything. A clean shutdown removes the ledger.
+- [ ] A live pool is never mistaken for a crashed one: while it holds the lock, a second pool with the same prefix refuses to start and touches nothing.
+- [ ] If recovery cannot remove something, the pool refuses to start, logs what is left, and keeps the ledger so the next start tries again. It also refuses to start if the ledger file is not a private root-owned file. Fix the cause, or remove what is listed by its exact name (`nft delete table inet emberpool`, `ip netns del <name>`, the named jail folder). Never delete by wildcard.
+- [ ] Leftovers from a version without the ledger, or from a crash in the short window before a resource is recorded, are not recovered: list them with `make leftovers` and remove them by exact name as above.
 - [ ] Treat `stdout`, `stderr` and `exit_code` as untrusted; use `timed_out` and `trace` as evidence (see the [trust model](00-scope.md#trust-model)).
 - [ ] Measure performance on this host yourself. No published numbers exist yet, and timings from a nested-virtualization VM are not benchmarks.
