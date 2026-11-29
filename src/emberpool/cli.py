@@ -1,0 +1,139 @@
+"""The `emberpool` command.
+
+    sudo emberpool setup [--dir DIR] [--force]
+        Put Firecracker, the guest kernel and the guest image into DIR
+        (default /var/lib/emberpool) and write DIR/config.json, which
+        SandboxPool reads when no settings or EMBERPOOL_* variables are given.
+        Every download is checked against a pinned SHA256. Idempotent.
+
+    sudo emberpool check [--dir DIR] [--prefix PREFIX]
+        Check that this host can run a pool. One line per problem; exit code
+        0 only when ready.
+
+    sudo emberpool teardown [--dir DIR] [--prefix PREFIX]
+        Remove what a crashed pool with PREFIX left behind (from its ledger),
+        then remove what setup created in DIR. Lists anything left.
+
+    sudo emberpool build-rootfs OUTPUT [--debug-console]
+        Build only the guest image, at OUTPUT (for development).
+
+Exit codes: 0 success, 1 failure or not ready, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+
+from emberpool import _settings
+from emberpool import _setup
+
+__all__ = ["main"]
+
+
+def _parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="emberpool", description="Set up, check and tear down an emberpool host."
+    )
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def dir_arg(p: argparse.ArgumentParser, default: str | None) -> None:
+        p.add_argument(
+            "--dir", type=Path, default=default,
+            help=f"setup folder (default {_settings.DEFAULT_DIR})",
+        )
+
+    p = sub.add_parser("setup", help="install binaries, kernel and guest image (root)")
+    dir_arg(p, str(_settings.DEFAULT_DIR))
+    p.add_argument("--force", action="store_true", help="download and rebuild everything")
+
+    p = sub.add_parser("check", help="check this host can run a pool")
+    dir_arg(p, None)
+    p.add_argument("--prefix", help="pool prefix to check the firewall for")
+
+    p = sub.add_parser("teardown", help="recover and remove the setup folder (root)")
+    dir_arg(p, str(_settings.DEFAULT_DIR))
+    p.add_argument("--prefix", help="pool prefix to recover (default $EMBERPOOL_PREFIX or ep)")
+
+    p = sub.add_parser("build-rootfs", help="build only the guest image (root)")
+    p.add_argument("output", type=Path)
+    p.add_argument("--debug-console", action="store_true", help="passwordless root on ttyS0")
+    return ap
+
+
+def _abs(path: Path) -> Path:
+    return Path(os.path.abspath(path))
+
+
+async def _build_rootfs(output: Path, debug_console: bool) -> None:
+    if not sys.platform.startswith("linux"):
+        raise _setup.SetupError(f"building the guest image needs Linux; this host runs {sys.platform}")
+    if os.geteuid() != 0:
+        raise _setup.SetupError("run as root (for example: sudo emberpool build-rootfs ...)")
+    _setup._require_tools(_setup.BUILD_TOOLS)
+    out = _abs(output)
+    if not out.parent.is_dir():
+        raise _setup.SetupError(f"no such folder: {out.parent}")
+    work = Path(tempfile.mkdtemp(prefix="ep-rootfs.", dir=out.parent))
+    try:
+        await _setup.build_rootfs(out, work=work, debug_console=debug_console)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    # Owned by the user who ran sudo, as the old build script did.
+    uid, gid = os.environ.get("SUDO_UID", ""), os.environ.get("SUDO_GID", "")
+    if uid.isdigit() and gid.isdigit():
+        os.chown(out, int(uid), int(gid))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "setup":
+            asyncio.run(_setup.setup(_setup.Layout(_abs(args.dir)), force=args.force))
+            print("setup done; next: sudo emberpool check")
+            return 0
+        if args.command == "check":
+            env = dict(os.environ)
+            if args.dir is not None:
+                env[_settings.CONFIG_ENV] = str(_abs(args.dir) / _settings.CONFIG_NAME)
+            if args.prefix:
+                env["EMBERPOOL_PREFIX"] = args.prefix
+            report = asyncio.run(_setup.check(env))
+            for line in report.failures:
+                print(line)
+            for line in report.warnings:
+                print(f"warning: {line}")
+            if report.ok:
+                print("host OK")
+                return 0
+            print(f"not ready: {len(report.failures)} problem(s)")
+            return 1
+        if args.command == "teardown":
+            prefix = args.prefix or os.environ.get("EMBERPOOL_PREFIX") or "ep"
+            left = asyncio.run(_setup.teardown(_setup.Layout(_abs(args.dir)), prefix))
+            for line in left:
+                print(f"not removed: {line}")
+            if left:
+                print("teardown incomplete; remove the items above by their exact names")
+                return 1
+            print("teardown done")
+            return 0
+        if args.command == "build-rootfs":
+            asyncio.run(_build_rootfs(args.output, args.debug_console))
+            return 0
+    except _setup.SetupError as e:
+        print(f"emberpool {args.command}: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    raise AssertionError(args.command)  # pragma: no cover
+
+
+if __name__ == "__main__":
+    sys.exit(main())
