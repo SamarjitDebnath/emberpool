@@ -183,6 +183,10 @@ A frozen object saying where emberpool finds its backend files and how it names 
 | `jail_base` | `EMBERPOOL_JAIL_BASE` | `/srv/jailer` | Folder for jails and the template snapshot |
 | `jail_uid`, `jail_gid` | `EMBERPOOL_JAIL_UID`, `EMBERPOOL_JAIL_GID` | `10123` | Identity the VM process runs as; never 0 |
 | `prefix` | `EMBERPOOL_PREFIX` | `ep` | Start of every namespace, interface, nftables table and cgroup name: `ep`, or `ep-` plus up to 5 lowercase letters or digits |
+| `vcpus` | `EMBERPOOL_VCPUS` | `1` | Guest vCPUs, 1 to 32. The VMM's cgroup gets as many CPUs' worth of time (`cpu.max`) |
+| `memory_mib` | `EMBERPOOL_MEMORY_MIB` | `512` | Guest memory in MiB, 128 to 65536. The VMM's cgroup `memory.max` is this plus a fixed 64 MiB allowance for Firecracker itself |
+
+Each VMM runs in its own cgroup v2 group under `<prefix>/` with `memory.max`, `cpu.max` and `pids.max` derived from these settings. emberpool reads the limits back from the host before the guest runs and refuses to start the VM if any is missing or different. A guest that uses all its memory meets its own kernel's OOM killer; the VMM stays inside its limit.
 
 The host nftables table is named `emberpool` for the default prefix and after the prefix otherwise, so pools with different prefixes can share a host.
 

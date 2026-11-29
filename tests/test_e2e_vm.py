@@ -36,7 +36,7 @@ import pytest
 
 from emberpool import SandboxPool, Settings
 from emberpool._firecracker import FirecrackerConfig
-from emberpool._jailer import CGROUP_ROOT, JailerConfig
+from emberpool._jailer import CGROUP_ROOT, JailerConfig, vmm_cgroups
 from emberpool._names import run_command
 from emberpool._resolver import LookupResult
 from emberpool._types import ConnEvent, DnsEvent, Result
@@ -114,6 +114,7 @@ def engine_config(test_prefix: str):
             uid=JAIL_ID,
             gid=JAIL_ID,
             parent_cgroup=test_prefix,
+            cgroups=vmm_cgroups(1, 512),
         ),
         kernel_path=fc_dir / "Image",
         rootfs_path=rootfs,
@@ -365,6 +366,7 @@ async def test_timeout_kills_vm(settings):
             vm_id = sandbox.vm_id
             r = await sandbox.run("while True:\n    pass\n", 3)
         assert r.timed_out and r.exit_code == -1 and r.stdout == ""
+        assert r.error == "timeout"
         assert vm_id not in pool._engine.tracked()  # type: ignore[attr-defined]
         assert _vmm_pids({vm_id}) == []
         # The pool keeps working after a kill.

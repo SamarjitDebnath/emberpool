@@ -53,7 +53,7 @@ from typing import Any
 
 from emberpool import trace as _tr
 from emberpool._firecracker import FirecrackerConfig, FirecrackerEngine
-from emberpool._jailer import CGROUP_ROOT, JailerConfig, JailLayout
+from emberpool._jailer import CGROUP_ROOT, JailerConfig, JailLayout, vmm_cgroups
 from emberpool._ledger import Entry, Ledger, is_vmm, recover
 from emberpool._names import validate_vm_id
 from emberpool._resolver import Lookup
@@ -102,6 +102,8 @@ def engine_config(settings: Settings) -> FirecrackerConfig:
         raise ValueError("settings are not resolved")
     if settings.jail_uid is None or settings.jail_gid is None:
         raise ValueError("settings are not resolved")
+    if settings.vcpus is None or settings.memory_mib is None:
+        raise ValueError("settings are not resolved")
     return FirecrackerConfig(
         jailer=JailerConfig(
             jailer_bin=settings.jailer,
@@ -110,9 +112,12 @@ def engine_config(settings: Settings) -> FirecrackerConfig:
             uid=settings.jail_uid,
             gid=settings.jail_gid,
             parent_cgroup=settings.prefix,
+            cgroups=vmm_cgroups(settings.vcpus, settings.memory_mib),
         ),
         kernel_path=settings.kernel,
         rootfs_path=settings.rootfs,
+        vcpu_count=settings.vcpus,
+        mem_size_mib=settings.memory_mib,
     )
 
 

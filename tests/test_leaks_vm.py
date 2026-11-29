@@ -46,12 +46,17 @@ def _rss_kib() -> int:
     raise AssertionError("no VmRSS")
 
 
-def _vmm_count() -> int:
+def _vmm_count(prefix: str) -> int:
+    """Firecracker processes in this test's cgroup tree. Other sessions sharing
+    the host run their own VMMs; counting every firecracker process would
+    make this test depend on them."""
     n = 0
     for entry in os.listdir("/proc"):
         if entry.isdigit():
             try:
-                if Path(f"/proc/{entry}/comm").read_text().startswith("firecracker"):
+                if not Path(f"/proc/{entry}/comm").read_text().startswith("firecracker"):
+                    continue
+                if f"/{prefix}/" in Path(f"/proc/{entry}/cgroup").read_text():
                     n += 1
             except OSError:
                 pass
@@ -79,7 +84,7 @@ async def snapshot(prefix: str, engine_config) -> Snapshot:  # noqa: F811
         nft_objects=await _nft_objects(prefix),
         jails=len(list(jail_dir.iterdir())) if jail_dir.is_dir() else 0,
         cgroups=len([p for p in cg.iterdir() if p.is_dir()]) if cg.is_dir() else 0,
-        vmms=_vmm_count(),
+        vmms=_vmm_count(prefix),
         tmp_entries=len([p for p in Path("/tmp").iterdir() if p.name.startswith(prefix)]),
     )
 

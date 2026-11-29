@@ -278,6 +278,7 @@
         <tr><th>Field</th><th>Recorded by</th><th>Trust</th></tr>
         <tr><td><code>trace</code></td><td>Host resolver and nftables</td><td><span class="badge host">host</span>Complete; the guest can't alter it</td></tr>
         <tr><td><code>timed_out</code></td><td>Host</td><td><span class="badge host">host</span>The host killed the VM</td></tr>
+        <tr><td><code>error</code></td><td>Host</td><td><span class="badge host">host</span>Set when there is no guest result: timeout or agent failure</td></tr>
         <tr><td><code>file_changes</code></td><td>Host, reading the scratch drive</td><td><span class="badge adv">advisory</span>End state only</td></tr>
         <tr><td><code>stdout</code>, <code>exit_code</code></td><td>Guest agent</td><td><span class="badge guest">guest</span>Code in the sandbox can forge them</td></tr>
       </table>

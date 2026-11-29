@@ -51,6 +51,7 @@ Networking is deny-by-default. When you allowlist domain names, emberpool's own 
 |---|---|---|
 | `trace` | Host resolver and nftables | Complete; the guest cannot alter it |
 | `timed_out` | Host | The host killed the VM |
+| `error` | Host | `None` if the guest returned a result; `"timeout"` or `"agent"` otherwise |
 | `file_changes` | Host reads the scratch drive (never mounts it) | Advisory; end state only |
 | `stdout`, `stderr`, `exit_code` | Guest agent | Convenience; code in the sandbox can forge them |
 

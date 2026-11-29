@@ -171,7 +171,7 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 - [ ] Linux with KVM: `/dev/kvm` exists. Bare metal, or a cloud instance type that exposes KVM (a metal instance, or one with nested virtualization enabled). Most ordinary cloud VMs do not.
 - [ ] Architecture checked. aarch64 is the only verified architecture. On x86_64, use an x86_64 guest kernel and image, and pass step 7 in full before going further.
 - [ ] cgroup v2 (the unified hierarchy) mounted at `/sys/fs/cgroup`. The jailer places each VM in a cgroup there.
-- [ ] A dedicated machine, or at least a dedicated pool: one emberpool pool per host. A second pool on the same host refuses to start.
+- [ ] A dedicated machine, or at least a dedicated pool: one emberpool pool per host. A second pool with the same prefix refuses to start (it cannot take the prefix's lock), and pools with different prefixes still compete for the same uplink addresses and log group.
 - [ ] Host kernel and packages kept patched. The VM boundary is only as strong as KVM and Firecracker on this host.
 
 ### 2. Binaries and images
@@ -205,7 +205,7 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 ### 6. Running the service
 
 - [ ] Run as root under a service manager (for example a systemd unit) with a restart policy. Start the pool inside `async with SandboxPool(...)` so it is torn down on exit.
-- [ ] Memory: plan for `size` idle VMs, plus every VM currently running code, plus replacements being restored, at the guest memory size (512 MiB by default) each.
+- [ ] Size the host for the pool: each sandbox can use up to `memory_mib` + 64 MiB of RAM and `vcpus` CPUs' worth of time (1 vCPU and 512 MiB by default). Plan for `size` idle VMs, plus every VM currently running code, plus replacements being restored. The host needs cgroup v2 with the `memory`, `cpu` and `pids` controllers. With swap enabled, `memory.max` does not stop swapping; disable swap or set swap limits if that matters to you.
 - [ ] Choose `size` and per-run `timeout` for your load. A run waits for a free VM within its own timeout.
 
 ### 7. Verify on this host before traffic
@@ -223,5 +223,5 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 - [ ] A live pool is never mistaken for a crashed one: while it holds the lock, a second pool with the same prefix refuses to start and touches nothing.
 - [ ] If recovery cannot remove something, the pool refuses to start, logs what is left, and keeps the ledger so the next start tries again. It also refuses to start if the ledger file is not a private root-owned file. Fix the cause, or remove what is listed by its exact name (`nft delete table inet emberpool`, `ip netns del <name>`, the named jail folder). Never delete by wildcard.
 - [ ] Leftovers from a version without the ledger, or from a crash in the short window before a resource is recorded, are not recovered: list them with `make leftovers` and remove them by exact name as above.
-- [ ] Treat `stdout`, `stderr` and `exit_code` as untrusted; use `timed_out` and `trace` as evidence (see the [trust model](00-scope.md#trust-model)).
+- [ ] Treat `stdout`, `stderr` and `exit_code` as untrusted; use `timed_out`, `error` and `trace` as evidence (see the [trust model](00-scope.md#trust-model)).
 - [ ] Measure performance on this host yourself. No published numbers exist yet, and timings from a nested-virtualization VM are not benchmarks.

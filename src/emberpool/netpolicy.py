@@ -624,6 +624,11 @@ class HostNetPolicy:
         self._resolver.register(
             ResolverClient(n.vm_id, n.index, ifindex, frozenset(policy.allow), self._set_adder(n))
         )
+        # No IPv6 and no multicast on the host end: host mDNS responders
+        # (systemd-resolved, avahi) then never send on it, and nothing they
+        # send is looped back into this VM's chain and its trace.
+        await self._run(["sysctl", "-q", "-w", f"net.ipv6.conf.{n.veth_host}.disable_ipv6=1"])
+        await self._run(["ip", "link", "set", n.veth_host, "multicast", "off"])
         await self._run(["ip", "link", "set", n.veth_host, "up"])
 
     async def _make_ns_base(self, netns: str) -> None:

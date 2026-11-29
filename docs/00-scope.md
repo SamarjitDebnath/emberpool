@@ -77,6 +77,4 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Open questions
 
-- CPU and memory limits per sandbox: defaults to be chosen once the pool runs.
-- Whether the jailer's `--netns` option works as needed with snapshot restore. Untested.
 - Growing the pool under load, and a privileged helper so the library need not run as root: both after v0.1.

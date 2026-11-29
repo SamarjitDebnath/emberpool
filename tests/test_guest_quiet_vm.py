@@ -73,10 +73,6 @@ async def _host_veths(prefix: str) -> list[dict]:
     return [link for link in links if link["ifname"].startswith(f"{prefix}-h")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs netpolicy.py: IPv6 and multicast off on the host-side veth (stream H5 report)",
-)
 async def test_host_veth_gives_mdns_responders_nothing(engine_config, test_prefix):  # noqa: F811
     """The host end of a VM's uplink has no IPv6 and no MULTICAST flag, so a
     host mDNS responder never sends on it and nothing is looped back into

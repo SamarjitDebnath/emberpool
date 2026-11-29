@@ -21,7 +21,7 @@ async def main(code: str, network: str, timeout: float) -> int:
         result = await pool.run(code, timeout=timeout)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
-    print(f"-- exit_code={result.exit_code} timed_out={result.timed_out}", file=sys.stderr)
+    print(f"-- exit_code={result.exit_code} timed_out={result.timed_out} error={result.error}", file=sys.stderr)
     for path in result.file_changes:
         print(f"-- changed: {path}", file=sys.stderr)
     for event in result.trace:

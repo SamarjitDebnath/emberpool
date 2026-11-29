@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from emberpool._jailer import vmm_cgroups
+
 from emberpool import SandboxPool, Settings
 from emberpool import _wiring
 from emberpool._types import IsolationError
@@ -165,6 +167,11 @@ def test_engine_config_and_table(env):
     assert cfg.jailer.chroot_base == s.jail_base
     assert cfg.jailer.parent_cgroup == "ep-x"
     assert (cfg.jailer.uid, cfg.jailer.gid) == (10123, 10123)
+    assert (cfg.vcpu_count, cfg.mem_size_mib) == (1, 512)
+    assert cfg.jailer.cgroups == vmm_cgroups(1, 512)
+    cfg2 = _wiring.engine_config(Settings(vcpus=2, memory_mib=1024).resolve(env))
+    assert (cfg2.vcpu_count, cfg2.mem_size_mib) == (2, 1024)
+    assert "cpu.max=200000 100000" in cfg2.jailer.cgroups
     assert _wiring.table_name("ep") == "emberpool"
     assert _wiring.table_name("ep-x") == "ep-x"
     with pytest.raises(ValueError):
