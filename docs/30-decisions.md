@@ -139,3 +139,9 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Decision:** `Result` gains a last field, `error: str | None = None`. `None` means the guest returned a result; otherwise it is a fixed host-written reason: `"timeout"` when the host killed the VM at the deadline, `"agent"` when the exec channel failed. `exit_code` stays `-1` in both cases.
 **Why:** A timeout or a dead agent showed only as `exit_code -1`, which guest code can also produce. The reason comes from what the host observed, so guest code cannot forge it. A defaulted last field keeps existing code working.
 **Rejected:** Reusing `exit_code` or `stderr` for the reason: both are guest-controlled. Raising an exception: it would drop the host trace, which is most useful exactly when a run fails.
+
+## Default limits per sandbox
+**Date:** 2026-11-29
+**Decision:** By default a sandbox has 1 vCPU, 512 MiB of memory, a 1 GiB sparse scratch drive, at most 256 processes for the run's code inside the guest, and a 30 s `timeout` for `run()`. The guest agent applies the process limit before exec with a guest pids cgroup (`pids.max` 256) and `RLIMIT_NPROC` 256; if it cannot, it does not run the code.
+**Why:** Sensible bounds for agent-generated code without the caller choosing each one. Guest code runs as root, and the kernel never applies `RLIMIT_NPROC` to uid 0, so a pids cgroup is what actually stops a fork bomb inside the guest. The process limit is a guest-side convenience; the host-enforced timeout remains the real bound.
+**Rejected:** `RLIMIT_NPROC` alone: a no-op for root. Running the code as an unprivileged guest user: changes what code can do in the guest, out of scope for v0.1. Relying on the VMM's host `pids.max`: it limits Firecracker's threads, not guest processes.
