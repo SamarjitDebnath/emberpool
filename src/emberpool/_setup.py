@@ -422,7 +422,7 @@ async def setup(
         await asyncio.to_thread(_remove_build, layout)
     layout.build.mkdir(mode=0o700)
     try:
-        await _install_firecracker(layout, p, force=force, fetch=fetch, say=say)
+        await _install_firecracker(layout, p, arch, force=force, fetch=fetch, say=say)
         await _install_kernel(layout, p, force=force, fetch=fetch, say=say)
         stamp = _rootfs_stamp(p, False)
         if not force and _stamp_ok(layout, stamp):
@@ -463,7 +463,7 @@ def _stamp_ok(layout: Layout, stamp: bytes) -> bool:
 
 
 async def _install_firecracker(
-    layout: Layout, p: ArchPins, *, force: bool, fetch: Fetch, say: Say
+    layout: Layout, p: ArchPins, arch: str, *, force: bool, fetch: Fetch, say: Say
 ) -> None:
     wanted = {layout.firecracker: p.firecracker_sha256, layout.jailer: p.jailer_sha256}
     if not force and all([await asyncio.to_thread(_sha_ok, path, sha) for path, sha in wanted.items()]):
@@ -472,7 +472,6 @@ async def _install_firecracker(
         return
     tgz = layout.build / "firecracker.tgz"
     await fetch_verified(fetch, p.firecracker_tgz, tgz)
-    arch = p.firecracker_tgz.url.rsplit("-", 1)[1].removesuffix(".tgz")
     members = {
         layout.firecracker: (f"release-{FC_VERSION}-{arch}/firecracker-{FC_VERSION}-{arch}", p.firecracker_sha256),
         layout.jailer: (f"release-{FC_VERSION}-{arch}/jailer-{FC_VERSION}-{arch}", p.jailer_sha256),
@@ -653,6 +652,7 @@ async def check(
     runner: Runner = run_command,
     arch: str | None = None,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
+    root: bool | None = None,
 ) -> CheckReport:
     """Whether this host can run a pool with the settings it would get.
     Read-only. One line per problem."""
@@ -665,7 +665,8 @@ async def check(
     if problem is not None:
         fail(problem)
         return rep
-    root = os.geteuid() == 0
+    if root is None:
+        root = os.geteuid() == 0
     if not root:
         fail("not root: the pool runs as root; run `sudo emberpool check` for the full check")
     for tool, pkg in POOL_TOOLS.items():
