@@ -14,13 +14,15 @@ from emberpool import pool as pool_mod
 from emberpool._types import (
     ConnEvent,
     DnsEvent,
+    ExecError,
     ExecResult,
     IsolationError,
     NetworkPolicy,
     Result,
+    Trace,
     VMHandle,
 )
-from emberpool.pool import NO_RESULT_EXIT_CODE, Sandbox, SandboxPool
+from emberpool.pool import ERROR_AGENT, ERROR_TIMEOUT, NO_RESULT_EXIT_CODE, Sandbox, SandboxPool
 from tests.fakes import FakeEngine, FakeExecClient, FakeNetPolicy
 
 
@@ -276,6 +278,7 @@ async def test_run_checks_out_and_replaces(parts):
         assert isinstance(result, Result)
         assert result.stdout == "ran: print(1)\n" and result.exit_code == 0
         assert result.timed_out is False
+        assert result.error is None
         assert result.file_changes == ("/etc/x",)
         used = vm_of(ex.calls[0][0])
         assert used in idle_before
@@ -333,6 +336,7 @@ async def test_timeout_kills_vm(parts):
         result = await p.run("while True: pass", timeout=0.1)
         assert loop.time() - start < 2
         assert result.timed_out is True
+        assert result.error == ERROR_TIMEOUT == "timeout"
         assert result.exit_code == NO_RESULT_EXIT_CODE
         assert result.stdout == "" and result.stderr == ""
         used = vm_of(ex.calls[0][0])
@@ -353,6 +357,8 @@ async def test_client_side_timeout_counts_as_timeout(parts):
     async with p:
         r = await p.run("x", 5)
         assert r.timed_out is True
+        assert r.error == ERROR_TIMEOUT
+        assert r.exit_code == NO_RESULT_EXIT_CODE
     assert_clean(eng, net)
 
 
@@ -362,10 +368,77 @@ async def test_agent_failure_keeps_trace(parts):
     async with make_pool(parts, size=1) as p:
         r = await p.run("import os; os.kill(1, 9)", timeout=5)
         assert r.timed_out is False
+        assert r.error == ERROR_AGENT == "agent"
         assert r.exit_code == NO_RESULT_EXIT_CODE
         assert r.stdout == "" and "emberpool" in r.stderr
         assert len(r.trace) == 2  # host evidence survives a dead agent
     assert_clean(eng, net)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        "vsock socket refused the connection",
+        "bad reply from guest agent: frame too large",
+        "bad reply from guest agent: short read",
+        "vsock connection failed: connection reset",
+    ],
+)
+async def test_every_exec_channel_failure_is_agent_error(parts, exc):
+    eng, net, ex, _ = parts
+
+    class Failing(FakeExecClient):
+        async def run(self, vsock_path, code, timeout):
+            raise ExecError(exc)
+
+    p = SandboxPool(1, _engine=eng, _netpolicy=net, _exec=Failing(), _workdir=parts[3])
+    async with p:
+        r = await p.run("x", 5)
+        assert r.error == ERROR_AGENT and r.timed_out is False
+        assert r.exit_code == NO_RESULT_EXIT_CODE
+        assert exc not in r.stderr  # host text only, never the failure detail
+    assert_clean(eng, net)
+
+
+async def test_non_result_reply_is_agent_error(parts):
+    eng, net, ex, _ = parts
+
+    class Bogus(FakeExecClient):
+        async def run(self, vsock_path, code, timeout):
+            return {"stdout": "forged", "exit_code": 0}
+
+    p = SandboxPool(1, _engine=eng, _netpolicy=net, _exec=Bogus(), _workdir=parts[3])
+    async with p:
+        r = await p.run("x", 5)
+        assert r.error == ERROR_AGENT and r.timed_out is False
+        assert r.exit_code == NO_RESULT_EXIT_CODE and r.stdout == ""
+    assert_clean(eng, net)
+
+
+async def test_guest_exit_code_minus_one_is_not_an_error(parts):
+    # Guest code can exit with -1 itself; error tells the two apart.
+    eng, net, ex, _ = parts
+    ex.behaviour = lambda code: ExecResult(stdout="", stderr="timeout", exit_code=-1)
+    async with make_pool(parts, size=1) as p:
+        r = await p.run("raise SystemExit(-1)", timeout=5)
+        assert r.exit_code == -1 and r.stderr == "timeout"
+        assert r.error is None and r.timed_out is False
+    assert_clean(eng, net)
+
+
+async def test_checkout_run_reports_timeout_error(parts):
+    eng, net, ex, _ = parts
+    ex.delay = 10
+    async with make_pool(parts, size=1) as p:
+        async with p.checkout(5) as sandbox:
+            r = await sandbox.run("while True: pass", timeout=0.1)
+        assert r.timed_out is True and r.error == ERROR_TIMEOUT
+    assert_clean(eng, net)
+
+
+def test_error_constants_are_accepted_by_result():
+    assert Result("", "", -1, True, Trace(), (), ERROR_TIMEOUT).error == "timeout"
+    assert Result("", "", -1, False, Trace(), (), ERROR_AGENT).error == "agent"
 
 
 async def test_unexpected_exec_error_propagates_after_teardown(parts):
