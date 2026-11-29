@@ -44,27 +44,25 @@ wheels = [
 
 [[package]]
 name = "emberpool"
-version = "0.1.0"
+version = "0.1.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "dnspython" },
-    { name = "httpx" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "dnspython", specifier = ">=2.9.2" },
-    { name = "httpx", specifier = ">=0.29.0" },
-]
+requires-dist = [{ name = "dnspython", specifier = ">=2.9.2" }]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
 ]
