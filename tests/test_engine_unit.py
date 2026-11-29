@@ -79,6 +79,26 @@ def test_engine_satisfies_protocol() -> None:
     assert isinstance(FirecrackerEngine(fcfg()), Engine)
 
 
+def test_default_shape() -> None:
+    cfg = fcfg()
+    assert (cfg.vcpu_count, cfg.mem_size_mib, cfg.scratch_size_mib) == (1, 512, 1024)
+    assert fcfg(scratch_size_mib=64).scratch_size_mib == 64
+
+
+async def test_scratch_drive_is_sparse_at_default_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("mkfs.ext4") is None:
+        pytest.skip("mkfs.ext4 not installed")
+    monkeypatch.setattr(fc.os, "chown", lambda *a: None)  # chown to the jail uid needs root
+    eng = FirecrackerEngine(fcfg())
+    path = tmp_path / "scratch.ext4"
+    await eng._make_scratch(path)
+    st = path.stat()
+    assert st.st_size == 1024 * 1024 * 1024
+    assert st.st_blocks * 512 < 128 * 1024 * 1024  # allocated far below the size
+
+
 @pytest.mark.parametrize("uid", [0, -1, True, 2**31, "1000"])
 def test_jailer_refuses_root_or_bad_uid(uid: object) -> None:
     with pytest.raises(ValueError):

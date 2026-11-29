@@ -82,6 +82,9 @@ NO_RESULT_EXIT_CODE = -1
 ERROR_TIMEOUT = "timeout"  # the host killed the VM at the deadline
 ERROR_AGENT = "agent"  # the exec channel failed or the reply was not a result
 
+# run() timeout in seconds when the caller does not pass one.
+DEFAULT_TIMEOUT = 30.0
+
 # Bounds on each lifecycle call (rule 13). Generous: they only stop a hang.
 _BUILD_TIMEOUT = 600.0
 _STEP_TIMEOUT = 120.0
@@ -186,9 +189,10 @@ class Sandbox:
     def __repr__(self) -> str:
         return f"<Sandbox {self._vm.vm_id}{' used' if self._used else ''}>"
 
-    async def run(self, code: str, timeout: float) -> Result:
-        """Run `code` in the guest with a wall-clock limit of `timeout` seconds,
-        enforced by the host killing the VM. The VM is destroyed afterwards."""
+    async def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> Result:
+        """Run `code` in the guest with a wall-clock limit of `timeout` seconds
+        (default 30), enforced by the host killing the VM. The VM is destroyed
+        afterwards."""
         _check_code(code)
         _check_timeout(timeout)
         return await self._run(code, timeout)
@@ -337,12 +341,12 @@ class SandboxPool:
     ) -> None:
         await _shielded(self._shutdown())
 
-    async def run(self, code: str, timeout: float) -> Result:
+    async def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> Result:
         """Run `code` in a fresh VM and return its Result.
 
-        `timeout` is one wall-clock deadline covering both the wait for an idle
-        VM and the run itself. If no VM becomes idle before the deadline,
-        TimeoutError is raised and no code ran. If the deadline passes during
+        `timeout` (default 30 seconds) is one wall-clock deadline covering both
+        the wait for an idle VM and the run itself. If no VM becomes idle
+        before the deadline, TimeoutError is raised and no code ran. If the deadline passes during
         the run, the host kills the VM and the Result has timed_out=True.
         """
         _check_code(code)

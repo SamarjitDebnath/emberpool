@@ -146,10 +146,10 @@ Creating a pool builds the template VM (boot once, snapshot), then restores `siz
   - `"allow:<name>,<name>,..."`: only these domain names resolve, and only connections to the addresses they resolved to are allowed.
 - `settings`: where the backend files are; see [`Settings`](#settings). Fields left unset come from environment variables.
 
-`await pool.run(code, timeout=...)` checks out an idle VM, starts a replacement restore in the background, runs `code` in the guest, destroys the VM and returns a `Result`.
+`await pool.run(code, timeout=30.0)` checks out an idle VM, starts a replacement restore in the background, runs `code` in the guest, destroys the VM and returns a `Result`.
 
 - `code`: Python source to run in the guest.
-- `timeout`: wall-clock limit in seconds, enforced by the host killing the VM.
+- `timeout`: wall-clock limit in seconds, enforced by the host killing the VM. Defaults to 30; any value in (0, 86400] is accepted.
 
 **When the pool is empty**, `run` waits for a replacement VM. `timeout` is one deadline that covers both the wait and the run:
 
@@ -162,7 +162,7 @@ A failed replacement restore is retried in the background with backoff; it never
 
 **Startup fails closed.** Entering the pool raises if the template build, a network namespace, any of the first `size` restores, or the VMGenID check fails. The VMGenID check runs on a separate probe VM restored from the template, which is destroyed and never serves a run. Everything created up to that point is torn down before the error propagates.
 
-**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
+**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout=30.0)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
 
 **Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host cannot produce a complete trace (the event stream failed, or the VM exceeded the per-run event cap), `run` raises instead of returning a partial trace. Calling `run` after the pool has closed raises `RuntimeError`.
 
@@ -185,6 +185,20 @@ A frozen object saying where emberpool finds its backend files and how it names 
 | `prefix` | `EMBERPOOL_PREFIX` | `ep` | Start of every namespace, interface, nftables table and cgroup name: `ep`, or `ep-` plus up to 5 lowercase letters or digits |
 | `vcpus` | `EMBERPOOL_VCPUS` | `1` | Guest vCPUs, 1 to 32. The VMM's cgroup gets as many CPUs' worth of time (`cpu.max`) |
 | `memory_mib` | `EMBERPOOL_MEMORY_MIB` | `512` | Guest memory in MiB, 128 to 65536. The VMM's cgroup `memory.max` is this plus a fixed 64 MiB allowance for Firecracker itself |
+
+### Default limits
+
+Every sandbox gets these unless noted otherwise:
+
+| Limit | Default | Enforced by |
+|---|---|---|
+| vCPUs | 1 | Firecracker, and the VMM's host cgroup (`vcpus` setting) |
+| Guest memory | 512 MiB | Firecracker, and the VMM's host cgroup (`memory_mib` setting) |
+| Writable disk | 1 GiB scratch drive, the guest's overlay upper layer; sparse on the host | Its size; a full drive gives the guest `ENOSPC` |
+| Processes for the run's code | 256, counting everything the code starts | The guest agent: a pids cgroup in the guest, plus `RLIMIT_NPROC` |
+| Run time | 30 s (`timeout`) | The host kills the VM |
+
+The process limit lives in the guest, so code that takes over the guest can lift it; it keeps a fork bomb from making the guest unusable before the deadline. The run time limit is the bound that guest code cannot defeat. If the guest agent cannot apply the process limit, it does not run the code and the `Result` has exit code 127 and an emberpool message in stderr. The VMM's own host cgroup `pids.max` limits Firecracker's threads and is a separate limit.
 
 Each VMM runs in its own cgroup v2 group under `<prefix>/` with `memory.max`, `cpu.max` and `pids.max` derived from these settings. emberpool reads the limits back from the host before the guest runs and refuses to start the VM if any is missing or different. A guest that uses all its memory meets its own kernel's OOM killer; the VMM stays inside its limit.
 

@@ -123,6 +123,28 @@ async def test_bad_run_arguments(parts):
     assert_clean(eng, net)
 
 
+def test_default_timeout_is_30s():
+    import inspect
+
+    assert pool_mod.DEFAULT_TIMEOUT == 30.0
+    for fn in (SandboxPool.run, Sandbox.run):
+        assert inspect.signature(fn).parameters["timeout"].default == 30.0
+
+
+async def test_run_without_timeout_uses_default(parts):
+    eng, net, ex, _ = parts
+    async with make_pool(parts) as p:
+        r = await p.run("print(1)")
+        assert r.exit_code == 0 and r.error is None
+        # The deadline covers checkout too, so the run gets just under 30 s.
+        assert 29.0 < ex.calls[-1][2] <= 30.0
+        async with p.checkout(5) as sb:
+            r = await sb.run("print(2)")
+        assert r.exit_code == 0
+        assert ex.calls[-1][2] == 30.0
+    assert_clean(eng, net)
+
+
 # --------------------------------------------------------------------------
 # Startup
 # --------------------------------------------------------------------------

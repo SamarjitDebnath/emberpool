@@ -141,7 +141,7 @@ class FirecrackerConfig:
     rootfs_path: Path
     vcpu_count: int = 1
     mem_size_mib: int = 512
-    scratch_size_mib: int = 256
+    scratch_size_mib: int = 1024
     boot_args: str = DEFAULT_BOOT_ARGS
     scratch_upper_dir: str = "upper"
     boot_timeout: float = 120.0
