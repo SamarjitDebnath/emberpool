@@ -19,7 +19,8 @@
 # If any step fails the guest powers off, so it never runs on a writable
 # shared root and the agent never becomes ready (fail closed).
 # Busybox init then runs `ep-init --sysinit` (loopback, hostname, and eth0 as
-# 172.16.0.2/30 via 172.16.0.1 if the VM has a network interface) and keeps
+# 172.16.0.2/30 via 172.16.0.1 if the VM has a network interface, with IPv6
+# and multicast off on eth0 so the guest sends nothing on its own) and keeps
 # the agent running: `python3 -B /opt/emberpool/agent.py`, respawned if killed.
 #
 # What the engine must provide
@@ -105,7 +106,14 @@ if [ "$1" = "--sysinit" ]; then
     mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm 2>/dev/null
     hostname -F /etc/hostname 2>/dev/null
     ip link set lo up
+    # Quiet network: no IPv6 on eth0 (no autoconfiguration, router
+    # solicitations or MLD reports) and no multicast on it. Interfaces added
+    # later start without IPv6 too. lo keeps ::1. Noise reduction only; the
+    # host enforces the policy whatever the guest does.
+    echo 1 >/proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
     if [ -e /sys/class/net/eth0 ]; then
+        echo 1 >/proc/sys/net/ipv6/conf/eth0/disable_ipv6 2>/dev/null
+        ip link set eth0 multicast off
         ip addr add 172.16.0.2/30 dev eth0 &&
             ip link set eth0 up &&
             ip route add default via 172.16.0.1
