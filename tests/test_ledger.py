@@ -375,18 +375,23 @@ async def test_recover_is_bounded(base):
 # -- processes -----------------------------------------------------------------------------
 
 
-def fake_proc(proc_root: Path, pid: int, argv: list[str], root: Path | str) -> None:
+def fake_proc(proc_root: Path, pid: int, argv: list[str], root: Path | str, cgroup: str = "/") -> None:
     d = proc_root / str(pid)
     d.mkdir(parents=True)
     (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
     (d / "root").symlink_to(root)
+    (d / "cgroup").write_text(f"0::{cgroup}\n")
 
 
 def test_is_vmm_needs_id_and_jail_root(base):
     proc = base / "proc"
     jail_root = base / "firecracker" / "abc" / "root"
+    jail_root.mkdir(parents=True)
+    (base / "firecracker" / "abcd" / "root").mkdir(parents=True)
+    # Same directory by device and inode, whatever the link text says.
     fake_proc(proc, 100, ["firecracker", "--id", "abc", "--api-sock", "/api.sock"], jail_root)
-    fake_proc(proc, 101, ["/firecracker", "--id", "abc"], f"{jail_root} (deleted)")
+    # Jail gone, but the process sits in the VM's cgroup.
+    fake_proc(proc, 101, ["/firecracker", "--id", "abc"], "/ (deleted)", cgroup="/ep-t/abc")
     fake_proc(proc, 102, ["firecracker", "--id", "abc"], "/")  # not in our jail
     fake_proc(proc, 103, ["firecracker", "--id", "abcd"], base / "firecracker" / "abcd" / "root")
     fake_proc(proc, 104, ["sleep", "--id", "abc"], jail_root)
@@ -395,7 +400,12 @@ def test_is_vmm_needs_id_and_jail_root(base):
     fake_proc(proc, 106, [*jailer[:-1], "/elsewhere"], "/")
     fake_proc(proc, 107, ["jailer", "--id", "abc", "--exec-file", "/bin/sh", "--chroot-base-dir", str(base)], "/")
     fake_proc(proc, 108, ["firecracker", "--id"], jail_root)
-    assert [pid for pid in range(100, 110) if is_vmm(pid, "abc", base, proc_root=proc)] == [100, 101, 105]
+    fake_proc(proc, 109, ["firecracker", "--id", "abc"], "/ (deleted)", cgroup="/ep-t/abcd")
+    fake_proc(proc, 110, ["firecracker", "--id", "abc"], base / "firecracker")  # a parent dir
+    fake_proc(proc, 111, ["firecracker", "--id", "abc"], "/ (deleted)", cgroup="/ep-t/abc/x")
+    matches = [pid for pid in range(100, 112) if is_vmm(pid, "abc", base, cgroup_parent="ep-t", proc_root=proc)]
+    assert matches == [100, 101, 105]
+    assert [pid for pid in range(100, 112) if is_vmm(pid, "abc", base, proc_root=proc)] == [100, 105]
 
 
 @linux_only

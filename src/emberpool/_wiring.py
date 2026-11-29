@@ -171,7 +171,8 @@ class _RecordedEngine(FirecrackerEngine):
     def _release_gone(self, vm_id: str, pid: int | None = None) -> None:
         """Release the records of `vm_id` whose resource the host no longer has."""
         jail = self.config.jailer
-        if pid is not None and not is_vmm(pid, vm_id, jail.chroot_base):
+        parent = jail.parent_cgroup if jail.cgroups else None
+        if pid is not None and not is_vmm(pid, vm_id, jail.chroot_base, cgroup_parent=parent):
             self._ledger.release(Entry.vmm(pid, vm_id))
         if vm_id in self.tracked():
             return  # still the engine's: its jail and cgroup stay

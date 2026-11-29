@@ -24,7 +24,8 @@ ledger is read, and anything that fails is rejected and reported, never
 acted on. Each resource is removed by its exact recorded name, only if it
 still exists. A process is killed only if its command line is the jailer or
 Firecracker with `--id <vm_id>` and it belongs to this jail base (its root
-is the VM's jail, or its `--chroot-base-dir` is the base); the kill goes
+directory is the VM's jail or it sits in the VM's cgroup, or its
+`--chroot-base-dir` is the base); the kill goes
 through a pidfd, so a recycled pid is never signalled. Trees are removed
 without following symlinks. Recovery is idempotent and bounded.
 """
@@ -510,10 +511,42 @@ def _arg(argv: list[bytes], flag: bytes) -> bytes | None:
     return None
 
 
-def is_vmm(pid: int, vm_id: str, base: Path, *, proc_root: Path = Path("/proc")) -> bool:
+def _same_dir(a: Path, b: Path) -> bool:
+    try:
+        sa, sb = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+def _in_cgroup(proc_root: Path, pid: int, parent: str, vm_id: str) -> bool:
+    try:
+        with open(proc_root / str(pid) / "cgroup", "rb") as f:
+            data = f.read(4096)
+    except OSError:
+        return False
+    return f"0::/{parent}/{vm_id}".encode() in data.splitlines()
+
+
+def is_vmm(
+    pid: int,
+    vm_id: str,
+    base: Path,
+    *,
+    cgroup_parent: str | None = None,
+    proc_root: Path = Path("/proc"),
+) -> bool:
     """True if `pid` is the jailer or the jailed Firecracker of `vm_id` under
-    the jail base `base`. Reads only host facts: the process's command line
-    and root directory."""
+    the jail base `base`. Reads only host facts: the command line must carry
+    `--id <vm_id>`, and
+
+    - Firecracker (after the jailer's exec) must have the VM's jail as its
+      root directory (same device and inode; the jailer pivots into it in its
+      own mount namespace, so the link text is useless), or sit in the VM's
+      cgroup `<cgroup_parent>/<vm_id>` when one is given;
+    - the jailer (before its exec) must name this base and a Firecracker
+      binary.
+    """
     argv = _cmdline(proc_root, pid)
     if not argv or _arg(argv, b"--id") != validate_vm_id(vm_id).encode():
         return False
@@ -523,14 +556,10 @@ def is_vmm(pid: int, vm_id: str, base: Path, *, proc_root: Path = Path("/proc"))
     except ValueError:
         layout = None
     if layout is not None:
-        # After the jailer's exec: chrooted into the VM's jail.
-        try:
-            root = os.readlink(proc_root / str(pid) / "root")
-        except OSError:
-            return False
-        return root in (str(layout.root), f"{layout.root} (deleted)")
+        if _same_dir(proc_root / str(pid) / "root", layout.root):
+            return True
+        return cgroup_parent is not None and _in_cgroup(proc_root, pid, cgroup_parent, vm_id)
     if "jailer" in prog:
-        # Before the exec: the jailer itself, for this base and a firecracker binary.
         exec_file = _arg(argv, b"--exec-file")
         chroot_base = _arg(argv, b"--chroot-base-dir")
         if exec_file is None or chroot_base != os.fsencode(base):
@@ -571,7 +600,9 @@ def _wait_pidfd(fd: int, timeout: float) -> bool:
     return bool(poller.poll(int(timeout * 1000)))
 
 
-async def _kill_vmm(pid: int, vm_id: str, base: Path, proc_root: Path, wait: float) -> bool:
+async def _kill_vmm(
+    pid: int, vm_id: str, base: Path, cgroup_parent: str | None, proc_root: Path, wait: float
+) -> bool:
     """Kill one verified VMM. True if it was ours and is now dead, False if it
     was not running or not ours. Raises if it survives."""
     try:
@@ -581,7 +612,7 @@ async def _kill_vmm(pid: int, vm_id: str, base: Path, proc_root: Path, wait: flo
     try:
         # The pidfd pins the process: if the pid was recycled before it was
         # opened, the check below reads the new process and rejects it.
-        if not is_vmm(pid, vm_id, base, proc_root=proc_root):
+        if not is_vmm(pid, vm_id, base, cgroup_parent=cgroup_parent, proc_root=proc_root):
             return False
         with contextlib.suppress(ProcessLookupError):
             signal.pidfd_send_signal(fd, signal.SIGKILL)
@@ -661,26 +692,29 @@ async def recover(
         #    vm id (closes the window before its pid was recorded).
         vm_ids = {e.get("vm_id") for e in by_kind["vmm"] + by_kind["jail"]}
         scanned = await asyncio.to_thread(_scan, proc_root, vm_ids) if vm_ids else {}
-        recorded = {e.get("pid"): e for e in by_kind["vmm"]}
+        cgroups = {e.get("vm_id"): e.get("parent") for e in by_kind["cgroup"]}
+        alive: set[str] = set()  # vm ids with a VMM that survived
         for entry in by_kind["vmm"]:
             pid, vm_id = entry.get("pid"), entry.get("vm_id")
+            scanned.pop(pid, None)
             try:
-                killed = await _kill_vmm(pid, vm_id, base, proc_root, kill_wait)
-                scanned.pop(pid, None)
-                done(entry, killed)
+                done(entry, await _kill_vmm(pid, vm_id, base, cgroups.get(vm_id), proc_root, kill_wait))
             except Exception as e:
+                alive.add(vm_id)
                 fail(entry, e)
         for pid, vm_id in scanned.items():
-            if pid in recorded:
-                continue
             try:
-                if await _kill_vmm(pid, vm_id, base, proc_root, kill_wait):
+                if await _kill_vmm(pid, vm_id, base, cgroups.get(vm_id), proc_root, kill_wait):
                     report.removed.append(f"vmm pid={pid} vm_id={vm_id} (found running)")
             except Exception as e:
+                alive.add(vm_id)
                 report.failed.append((Entry.vmm(pid, vm_id), f"{type(e).__name__}: {e}"[:300]))
 
         # 2. Jails: no symlinks followed (fd-based rmtree).
         for entry in by_kind["jail"]:
+            if entry.get("vm_id") in alive:
+                fail(entry, "its VMM is still running")
+                continue
             try:
                 layout = JailLayout(base, entry.get("exec"), entry.get("vm_id"))
                 if not _plain_dir(layout.id_dir.parent, "jail parent") or not _plain_dir(layout.id_dir, "jail"):
@@ -742,6 +776,9 @@ async def recover(
         # 6. Cgroups (empty once their VMM is gone).
         deadline = time.monotonic() + kill_wait
         for entry in by_kind["cgroup"]:
+            if entry.get("vm_id") in alive:
+                fail(entry, "its VMM is still running")
+                continue
             parent = cgroup_root / entry.get("parent")
             path = parent / validate_vm_id(entry.get("vm_id"))
             try:
