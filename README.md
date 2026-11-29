@@ -168,6 +168,7 @@ docs/                scope, setup, API, decisions, engineering rules
 
 ## Documentation
 
+- [Threat model](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/decisions/0001-threat-model.md): what emberpool defends against, what it does not, and why
 - [Scope](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md): what emberpool does and does not do, trust model, limitations
 - [Setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#production-checklist)
 - [API](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md): `SandboxPool`, `Sandbox`, `Result`, `Settings`, trace format

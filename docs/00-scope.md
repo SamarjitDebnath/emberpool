@@ -2,7 +2,7 @@
 
 What emberpool does and does not do.
 
-Related: [setup](10-setup.md) · [API](20-api.md) · [decisions](30-decisions.md)
+Related: [setup](10-setup.md) · [API](20-api.md) · [decisions](30-decisions.md) · [threat model](decisions/0001-threat-model.md)
 
 ## Status
 
