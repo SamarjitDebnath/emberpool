@@ -12,6 +12,7 @@ from emberpool._types import (
     DnsEvent,
     NetHandle,
     NetworkPolicy,
+    Result,
     Trace,
     VMHandle,
     uplink_host_ip,
@@ -195,3 +196,33 @@ def test_handles_validate_names(tmp_path):
         NetHandle("a3f1", 3, "ep-a3f1", "eth0")
     with pytest.raises(ValueError):
         NetHandle("a3f1", 999, "ep-a3f1", "ep-h3")
+
+
+# --------------------------------------------------------------------------
+# Result
+# --------------------------------------------------------------------------
+
+
+def test_result_error_defaults_to_none():
+    r = Result("out", "", 0, False, Trace(), ())
+    assert r.error is None
+    # The new field is last, so positional construction is unchanged.
+    assert [f for f in Result.__dataclass_fields__][-1] == "error"
+
+
+@pytest.mark.parametrize("error", ["timeout", "agent"])
+def test_result_accepts_host_reasons(error):
+    assert Result("", "", -1, error == "timeout", Trace(), (), error).error == error
+
+
+@pytest.mark.parametrize("error", ["", "Timeout", "guest says hi", "agent\n", 1, b"agent"])
+def test_result_rejects_other_errors(error):
+    # Only the host's fixed reasons are allowed, so guest text cannot land here.
+    with pytest.raises(ValueError):
+        Result("", "", -1, False, Trace(), (), error)
+
+
+def test_result_is_frozen():
+    r = Result("", "", -1, True, Trace(), (), "timeout")
+    with pytest.raises(AttributeError):
+        r.error = None  # type: ignore[misc]

@@ -345,8 +345,14 @@ class Result:
     """What SandboxPool.run returns.
 
     stdout, stderr, exit_code: guest-reported, untrusted.
-    timed_out, trace: host-observed.
+    timed_out, trace, error: host-observed.
     file_changes: advisory, end state only.
+
+    error is None when the guest returned a result. Otherwise it is a short
+    reason written by the host, never guest text: "timeout" when the host
+    killed the VM at the deadline, "agent" when the exec channel failed
+    (refused, short read, bad or oversized frame, agent died). exit_code is
+    -1 in both cases.
     """
 
     stdout: str
@@ -355,6 +361,11 @@ class Result:
     timed_out: bool
     trace: Trace
     file_changes: tuple[str, ...]
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.error not in (None, "timeout", "agent"):
+            raise ValueError(f"Result.error must be None, 'timeout' or 'agent': {self.error!r}")
 
 
 # --------------------------------------------------------------------------
