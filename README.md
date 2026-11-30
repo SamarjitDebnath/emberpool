@@ -100,6 +100,10 @@ Only the configuration below has been tested. Anything not listed, including bar
 | Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
 | Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
 
+## Using it as an agent tool
+
+[`examples/agent_tool.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool.py) gives a Claude agent a `run_python` tool backed by `SandboxPool.run()`: every call runs in a fresh, network-less microVM, and the host-recorded trace comes back with the output. It needs the `anthropic` package and an API key, and runs as root like everything else.
+
 ## Quick start from a checkout
 
 From the repository root on the Linux host:
