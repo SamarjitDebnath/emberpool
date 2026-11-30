@@ -103,10 +103,11 @@ Only the configuration below has been tested. Anything not listed, including bar
 
 ## Using it as an agent tool
 
-emberpool runs code; it does not call a model. Any agent, framework or script that has Python code to run can use `SandboxPool.run()`. Two runnable examples give an agent a `run_python` tool backed by it, where every call runs in a fresh, network-less microVM and the host-recorded trace comes back with the output:
+emberpool runs code; it does not call a model. Any agent, framework or script that has Python code to run can use `SandboxPool.run()`. Three runnable examples give an agent a `run_python` tool backed by it, where every call runs in a fresh, network-less microVM and the host-recorded trace comes back with the output:
 
 - [`examples/agent_tool.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool.py): Claude, with the Anthropic SDK's tool runner.
 - [`examples/agent_tool_openai.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool_openai.py): any OpenAI-compatible API through the OpenAI SDK, including self-hosted models served by Ollama, vLLM or llama.cpp (set `OPENAI_BASE_URL` and `OPENAI_MODEL`).
+- [`examples/agent_tool_gemini.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool_gemini.py): Gemini, with the google-genai SDK (set `GEMINI_MODEL`).
 
 Each needs its provider's SDK and credentials, and runs as root like everything else.
 

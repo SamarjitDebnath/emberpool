@@ -6,9 +6,12 @@ with `sudo emberpool setup`, with the anthropic package installed and an
 ANTHROPIC_API_KEY (or an `ant auth login` profile):
 
     sudo -E python examples/agent_tool.py "What is the 30th Fibonacci number?"
+
+ANTHROPIC_MODEL picks another Claude model (default claude-opus-5-5).
 """
 
 import asyncio
+import os
 import sys
 
 from anthropic import AsyncAnthropic, beta_async_tool
@@ -37,10 +40,11 @@ async def main(question: str) -> None:
     client = AsyncAnthropic()
     async with SandboxPool(size=2) as pool:  # network="deny" by default
         runner = client.beta.messages.tool_runner(
-            model="claude-opus-5-5",
+            model=os.environ.get("ANTHROPIC_MODEL", "claude-opus-5-5"),
             max_tokens=16000,
             max_iterations=10,
             # If the model declines, the API retries on a fallback model in the same call.
+            # Drop these two lines for a model that does not support server-side fallbacks.
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
             tools=[run_python],
