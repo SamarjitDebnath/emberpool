@@ -103,7 +103,9 @@ Only the configuration below has been tested. Anything not listed, including bar
 
 ## Using it as an agent tool
 
-[`examples/agent_tool.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool.py) gives a Claude agent a `run_python` tool backed by `SandboxPool.run()`: every call runs in a fresh, network-less microVM, and the host-recorded trace comes back with the output. It needs the `anthropic` package and an API key, and runs as root like everything else.
+emberpool runs code; it does not call a model. Any agent, framework or script that has Python code to run can use `SandboxPool.run()`.
+
+[`examples/agent_tool.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool.py) gives an agent a `run_python` tool backed by it: every call runs in a fresh, network-less microVM, and the host-recorded trace comes back with the output. It talks to the model through the OpenAI-compatible Chat Completions API, so the same file works with OpenAI, Gemini, Claude, local models through Ollama, and other compatible servers; the table at the top of the file shows the settings for each. It needs the `openai` package and runs as root like everything else.
 
 ## Quick start from a checkout
 
