@@ -172,6 +172,7 @@ docs/                scope, setup, API, decisions, engineering rules
 
 ## Documentation
 
+- [Comparison](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/comparison.md): emberpool next to microsandbox, CubeSandbox and E2B, from their own docs
 - [Threat model](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/decisions/0001-threat-model.md): what emberpool defends against, what it does not, and why
 - [Scope](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md): what emberpool does and does not do, trust model, limitations
 - [Setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#production-checklist)
