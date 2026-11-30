@@ -99,6 +99,7 @@ Only the configuration below has been tested. Anything not listed, including bar
 |---|---|---|---|---|---|---|
 | Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
 | Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
+| Fresh Ubuntu 24.04 LTS, aarch64, no Docker | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 (from `emberpool setup`) | 6.1 (from `emberpool setup`) | 3.12 | Clean install from the wheel: `emberpool setup`, `sudo emberpool check`, a sandbox run with egress blocked |
 
 ## Using it as an agent tool
 

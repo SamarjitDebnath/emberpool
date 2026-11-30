@@ -6,7 +6,7 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
-## 0.1.0a1 (unreleased)
+## 0.1.0a1 (2026-11-30)
 
 The first pre-release. It runs end to end on an aarch64 development host under nested virtualization; it has not been run on bare metal.
 
