@@ -1,5 +1,5 @@
-"""Several templates, random choice, rotation and the template store, on the
-in-memory fakes. No real VMs."""
+"""Template rotation and the template store, on the in-memory fakes. No real
+VMs."""
 
 from __future__ import annotations
 
@@ -11,10 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from emberpool import Settings
 from emberpool import pool as pool_mod
 from emberpool._types import IsolationError, Template, VMHandle
-from emberpool.pool import MAX_TEMPLATES, SandboxPool
+from emberpool.pool import SandboxPool
 from tests.fakes import FakeEngine, FakeExecClient, FakeNetPolicy
 
 FILES = ("state", "mem", "rootfs.ext4", "scratch.ext4")
@@ -162,16 +161,9 @@ async def drain_ready(p: SandboxPool) -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad", [True, 1.0, "2", None])
-def test_templates_type_checked(parts, bad):
-    with pytest.raises(TypeError, match="templates"):
-        make_pool(parts, templates=bad)
-
-
-@pytest.mark.parametrize("bad", [0, -1, MAX_TEMPLATES + 1])
-def test_templates_range_checked(parts, bad):
-    with pytest.raises(ValueError, match="templates"):
-        make_pool(parts, templates=bad)
+def test_no_templates_argument(parts):
+    with pytest.raises(TypeError):
+        make_pool(parts, templates=2)
 
 
 @pytest.mark.parametrize("bad", [True, "60"])
@@ -186,23 +178,9 @@ def test_max_age_range_checked(parts, bad):
         make_pool(parts, template_max_age=bad)
 
 
-def test_template_memory_bound_checked_before_anything(monkeypatch):
-    made = []
-    monkeypatch.setattr(Settings, "resolve", lambda self, environ=None: self)
-    monkeypatch.setattr(
-        "emberpool._wiring.settings_backends", lambda s: made.append(s) or None
-    )
-    with pytest.raises(ValueError, match="templates \\* memory_mib"):
-        SandboxPool(1, settings=Settings(memory_mib=16384), templates=5)
-    assert made == []
-    # Within the bound: accepted.
-    SandboxPool(1, settings=Settings(memory_mib=16384), templates=4)
-    assert len(made) == 1
-
-
 async def test_build_without_room_fails_closed(parts):
     eng, net, ex, work = parts
-    p = make_pool(parts, templates=2)
+    p = make_pool(parts)
     p._memory_mib = 1 << 40  # more than any disk
     with pytest.raises(OSError) as info:
         async with p:
@@ -213,70 +191,31 @@ async def test_build_without_room_fails_closed(parts):
 
 
 # --------------------------------------------------------------------------
-# Build, probe and choose
+# Build and probe
 # --------------------------------------------------------------------------
 
 
-async def test_n_templates_built_and_each_probed(parts):
+async def test_one_template_built_probed_and_reported(parts):
     eng, net, ex, work = parts
-    async with make_pool(parts, size=3, templates=3) as p:
-        assert len(eng.builds) == 3 and len(set(eng.builds)) == 3
-        templates = {t.template for t in p._slots}
-        assert len(templates) == 3
-        # One probe per template, before it serves, then destroyed.
-        assert sorted(map(str, eng.probes)) == sorted(map(str, templates))
-        probes = [vm for op, vm in eng.calls if op == "check_vmgenid"]
-        assert not set(probes) & set(eng.running())
-        stats = p.stats()
-        assert stats.templates == 3 and stats.template_rebuilds_total == 0
-        assert len(template_dirs(work)) == 3
-        assert not net.template_active
-    assert_clean(parts)
-
-
-async def test_default_is_one_template(parts):
-    eng, net, ex, work = parts
-    async with make_pool(parts) as p:
+    async with make_pool(parts, size=3) as p:
         assert len(eng.builds) == 1
-        assert p.stats().templates == 1
-        assert p._template == p._slots[0].template
-    assert_clean(parts)
-
-
-async def test_restores_pick_uniformly_with_secrets(parts, monkeypatch):
-    eng, net, ex, work = parts
-    picks = []
-    real_choice = pool_mod.secrets.choice
-
-    def choice(seq):
-        picks.append(len(seq))
-        return real_choice(seq)
-
-    monkeypatch.setattr(pool_mod.secrets, "choice", choice)
-    async with make_pool(parts, size=2, templates=3) as p:
-        for _ in range(60):
-            await p.run("print(1)", 5)
-        templates = {t.template for t in p._slots}
-        served = [t for vm, t in eng.origin.items() if ("check_vmgenid", vm) not in eng.calls]
-        # 60 runs over 3 templates: missing one has probability ~1e-10.
-        assert set(served) == templates
-        assert len(served) >= 60
-    # Every non-probe restore went through secrets.choice over all 3 templates.
-    assert picks and set(picks) == {3}
-    assert len(picks) == len(served)
+        assert eng.probes == [p._tmpl.template]
+        assert p._template == p._tmpl.template
+        assert all(eng.origin[vm.vm_id] == p._tmpl.template for vm in p._idle)
+        stats = p.stats()
+        assert stats.templates == 1 and stats.template_rebuilds_total == 0
+        assert template_dirs(work) == {"tmpl-1"}
+        assert not net.template_active
     assert_clean(parts)
 
 
 async def test_probe_failure_at_start_fails_closed(parts):
     eng, net, ex, work = parts
-    eng.bad_probe.add(work / "tmpl-1-2")  # the second template
-    p = make_pool(parts, size=3, templates=3)
+    eng.bad_probe.add(work / "tmpl-1")
     with pytest.raises(IsolationError, match="vmgenid"):
-        async with p:
+        async with make_pool(parts, size=3):
             pytest.fail("pool started")
-    assert len(eng.builds) == 2  # stopped at the failing one
-    # Only the two probes were restored; no pool VM.
-    assert sum(op == "restore" for op, _ in eng.calls) == 2
+    assert sum(op == "restore" for op, _ in eng.calls) == 1  # the probe only
     assert_clean(parts)
 
 
@@ -284,7 +223,7 @@ async def test_build_failure_at_start_fails_closed(parts):
     eng, net, ex, work = parts
     eng.fail_builds = 1
     with pytest.raises(IsolationError):
-        async with make_pool(parts, templates=2):
+        async with make_pool(parts):
             pytest.fail("pool started")
     assert not any(op == "restore" for op, _ in eng.calls)
     assert_clean(parts)
@@ -298,16 +237,16 @@ async def test_build_failure_at_start_fails_closed(parts):
 async def test_rotation_by_age_with_fake_clock(parts):
     eng, net, ex, work = parts
     clock = FakeClock()
-    async with make_pool(parts, size=2, templates=1, template_max_age=100, clock=clock) as p:
-        old = p._slots[0]
+    async with make_pool(parts, size=2, template_max_age=100, clock=clock) as p:
+        old = p._tmpl
         await asyncio.sleep(0.05)
         assert len(eng.builds) == 1  # not old yet
         clock.now += 99
         await asyncio.sleep(0.05)
         assert len(eng.builds) == 1
         clock.now += 2
-        await until(lambda: p._slots[0] is not old)
-        new = p._slots[0]
+        await until(lambda: p._tmpl is not old)
+        new = p._tmpl
         assert new.template.state_path.parent != old.template.state_path.parent
         assert new.template in eng.probes  # probed before it served
         assert old.retired
@@ -325,53 +264,48 @@ async def test_rotation_by_age_with_fake_clock(parts):
 async def test_retired_files_removed_only_after_last_vm(parts):
     eng, net, ex, work = parts
     clock = FakeClock()
-    async with make_pool(parts, size=2, templates=1, template_max_age=100, clock=clock) as p:
-        old = p._slots[0]
+    async with make_pool(parts, size=2, template_max_age=100, clock=clock) as p:
+        old = p._tmpl
         old_dir = old.owned_dir
         assert old_dir is not None
         from_old = [vm for vm in p._idle if vm.tmpl is old]
         assert len(from_old) == 2
         clock.now += 101
-        await until(lambda: p._slots[0] is not old)
+        await until(lambda: p._tmpl is not old)
         # Two ready VMs still come from the retired template: its files stay.
         assert old_dir.is_dir() and old in p._retired
         async with p.checkout(5) as sb:
             assert sb._vm in from_old
         assert old_dir.is_dir()  # one VM from it is left
-        # The other one too; replacements come from the new template.
         while any(vm.tmpl is old for vm in p._live.values()):
             async with p.checkout(5):
                 pass
         await until(lambda: not old_dir.exists())
         assert old not in p._retired
-        assert p._slots[0].owned_dir.is_dir()
+        assert p._tmpl.owned_dir.is_dir()
     assert_clean(parts)
 
 
 async def test_failed_rebuild_keeps_serving_and_retries(parts, caplog):
     eng, net, ex, work = parts
     clock = FakeClock()
-    async with make_pool(parts, size=1, templates=2, template_max_age=100, clock=clock) as p:
-        before = list(p._slots)
-        eng.fail_builds = 3
-        eng.bad_probe.add(work / "tmpl-0-6")  # the 4th rebuild fails its probe
+    async with make_pool(parts, size=1, template_max_age=100, clock=clock) as p:
+        before = p._tmpl
+        eng.fail_builds = 3  # rebuilds tmpl-2, -3, -4
+        eng.bad_probe.add(work / "tmpl-5")  # the 4th rebuild fails its probe
         clock.now += 101
         with caplog.at_level(logging.WARNING, logger="emberpool"):
             await until(lambda: p._rebuild_failures_total >= 3)
-            # Still both old templates, still serving runs.
-            assert p._slots == before and p.stats().templates == 2
+            assert p._tmpl is before and p.stats().templates == 1
             r = await p.run("print(1)", 5)
             assert r.exit_code == 0
             await until(lambda: p._rebuild_failures_total >= 4)
-            assert p._slots[0] is before[0]
+            assert p._tmpl is before
             # The probe-failed build left nothing behind.
-            assert not (work / "tmpl-0-6").exists()
-            # Then both slots are replaced.
-            await until(lambda: all(t not in before for t in p._slots))
+            assert not (work / "tmpl-5").exists()
+            await until(lambda: p._tmpl is not before)
         assert "rebuild failed" in caplog.text
-        stats = p.stats()
-        assert stats.templates == 2
-        assert stats.template_rebuilds_total == 6  # 4 failed, 2 succeeded
+        assert p.stats().template_rebuilds_total == 5  # 4 failed, 1 succeeded
         assert (await p.run("print(2)", 5)).exit_code == 0
     assert_clean(parts)
 
@@ -380,12 +314,12 @@ async def test_teardown_with_rebuild_in_flight(parts):
     eng, net, ex, work = parts
     clock = FakeClock()
     eng.build_gate = asyncio.Event()
-    eng.free_builds = 2  # the start-up builds
-    p = make_pool(parts, size=2, templates=2, template_max_age=100, clock=clock)
+    eng.free_builds = 1  # the start-up build
+    p = make_pool(parts, size=2, template_max_age=100, clock=clock)
     async with p:
         clock.now += 101
         await until(lambda: eng.building == 1)
-        assert len(eng.builds) == 3
+        assert len(eng.builds) == 2
         rotator = p._rotator
     assert rotator is not None and rotator.done()
     assert eng.building == 0
@@ -407,7 +341,7 @@ async def test_teardown_while_rebuild_probe_runs(parts):
 
     eng2 = SlowProbe()
     parts2 = (eng2, net, ex, work)
-    async with make_pool(parts2, size=1, templates=1, template_max_age=100, clock=clock):
+    async with make_pool(parts2, size=1, template_max_age=100, clock=clock):
         clock.now += 101
         async with asyncio.timeout(5):
             await probing.wait()
@@ -419,52 +353,50 @@ async def test_teardown_while_rebuild_probe_runs(parts):
 # --------------------------------------------------------------------------
 
 
-async def test_store_saves_each_built_template_and_serves_the_stored_copy(parts, tmp_path):
+async def test_store_saves_built_template_and_serves_the_stored_copy(parts, tmp_path):
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store")
-    async with make_pool(parts, size=2, templates=2, _store=store) as p:
-        assert store.calls == [("load", 0), ("save", 0), ("load", 1), ("save", 1)]
-        assert [t.template for t in p._slots] == [store.slots[0], store.slots[1]]
-        assert all(t.owned_dir is None for t in p._slots)
-        # The unsaved build folders went away; restores use the store's files.
+    async with make_pool(parts, size=2, _store=store) as p:
+        assert store.calls == [("load", 0), ("save", 0)]
+        assert p._tmpl.template == store.slots[0]
+        assert p._tmpl.owned_dir is None
+        # The unsaved build folder went away; restores use the store's files.
         assert template_dirs(work) == set()
-        for vm in p._idle:
-            assert eng.origin[vm.vm_id] in store.slots.values()
+        assert all(eng.origin[vm.vm_id] == store.slots[0] for vm in p._idle)
     assert_clean(parts)
     # The pool never removes the store's files.
-    assert all(t.mem_path.is_file() for t in store.slots.values())
+    assert store.slots[0].mem_path.is_file()
 
 
 async def test_store_load_skips_the_build(parts, tmp_path):
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store")
-    async with make_pool(parts, size=1, templates=2, _store=store):
+    async with make_pool(parts, size=1, _store=store):
         pass
-    saved = dict(store.slots)
+    saved = store.slots[0]
     eng.builds.clear()
     eng.probes.clear()
     store.calls.clear()
-    async with make_pool(parts, size=1, templates=2, _store=store) as p:
+    async with make_pool(parts, size=1, _store=store) as p:
         assert eng.builds == []
-        assert store.calls == [("load", 0), ("load", 1)]
-        assert [t.template for t in p._slots] == [saved[0], saved[1]]
-        # A loaded template is probed too before it serves.
-        assert set(eng.probes) == {saved[0], saved[1]}
+        assert store.calls == [("load", 0)]
+        assert p._tmpl.template == saved
+        assert eng.probes == [saved]  # a loaded template is probed too
     assert_clean(parts)
 
 
 async def test_loaded_template_failing_probe_is_discarded_and_rebuilt(parts, tmp_path):
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store")
-    async with make_pool(parts, size=1, templates=1, _store=store):
+    async with make_pool(parts, size=1, _store=store):
         pass
     stale = store.slots[0]
     eng.bad_probe.add(stale.state_path.parent)
     store.calls.clear()
-    async with make_pool(parts, size=1, templates=1, _store=store) as p:
+    async with make_pool(parts, size=1, _store=store) as p:
         assert store.calls == [("load", 0), ("discard", 0), ("save", 0)]
-        assert p._slots[0].template != stale
-        assert p._slots[0].template == store.slots[0]
+        assert p._tmpl.template != stale
+        assert p._tmpl.template == store.slots[0]
     assert_clean(parts)
 
 
@@ -472,9 +404,9 @@ async def test_store_save_failure_serves_unsaved_template(parts, tmp_path, caplo
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store", fail_save=True)
     with caplog.at_level(logging.ERROR, logger="emberpool"):
-        async with make_pool(parts, size=2, templates=2, _store=store) as p:
-            assert all(t.owned_dir is not None for t in p._slots)
-            assert len(template_dirs(work)) == 2
+        async with make_pool(parts, size=2, _store=store) as p:
+            assert p._tmpl.owned_dir is not None
+            assert template_dirs(work) == {"tmpl-1"}
             assert (await p.run("print(1)", 5)).exit_code == 0
     assert "save failed" in caplog.text
     assert_clean(parts)
@@ -488,46 +420,44 @@ async def test_store_load_error_builds_fresh(parts, tmp_path):
             raise OSError("fake: unreadable")
 
     store = Broken(tmp_path / "store")
-    async with make_pool(parts, size=1, templates=1, _store=store) as p:
+    async with make_pool(parts, size=1, _store=store) as p:
         assert len(eng.builds) == 1
-        assert p._slots[0].template == store.slots[0]
+        assert p._tmpl.template == store.slots[0]
     assert_clean(parts)
 
 
-async def test_rotation_saves_replacement_to_same_slot(parts, tmp_path):
+async def test_rotation_saves_replacement(parts, tmp_path):
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store")
     clock = FakeClock()
-    async with make_pool(
-        parts, size=1, templates=2, template_max_age=100, clock=clock, _store=store
-    ) as p:
-        first = dict(store.slots)
-        clock.now += 50
-        p._slots[1].born = clock.now  # only slot 0 is due
-        clock.now += 51
-        await until(lambda: store.calls.count(("save", 0)) == 2 and p._slots[0].owned_dir is None
-                    and p._slots[0].template == store.slots[0])
-        assert store.slots[0] != first[0]
-        assert store.slots[1] == first[1]
+    async with make_pool(parts, size=1, template_max_age=100, clock=clock, _store=store) as p:
+        first = store.slots[0]
+        clock.now += 101
+        await until(
+            lambda: store.calls.count(("save", 0)) == 2
+            and p._tmpl.owned_dir is None
+            and p._tmpl.template == store.slots[0]
+        )
+        assert store.slots[0] != first
         # The unsaved rebuild folder went away once the stored copy served.
         await drain_ready(p)
         await until(lambda: template_dirs(work) == set())
     assert_clean(parts)
 
 
-async def test_rotation_waits_for_restores_reading_the_slot(parts, tmp_path):
+async def test_rotation_waits_for_restores_reading_the_stored_files(parts, tmp_path):
     eng, net, ex, work = parts
     store = FakeStore(tmp_path / "store")
     clock = FakeClock()
-    p = make_pool(parts, size=1, templates=1, template_max_age=100, clock=clock, _store=store)
+    p = make_pool(parts, size=1, template_max_age=100, clock=clock, _store=store)
     async with p:
-        old = p._slots[0]
+        old = p._tmpl
         old.restoring += 1  # as if a restore from the stored files were in flight
         vm = pool_mod._VM("deadbeef0001", 999, tmpl=old)
         p._live[vm.vm_id] = vm
         try:
             clock.now += 101
-            await until(lambda: p._slots[0] is not old)
+            await until(lambda: p._tmpl is not old)
             await asyncio.sleep(0.1)
             assert store.calls.count(("save", 0)) == 1  # not overwritten yet
             old.restoring -= 1
