@@ -161,7 +161,19 @@
   .head { display: flex; align-items: center; gap: 14px; }
   .head h3 { margin: 0; font-size: 18px; }
   .figure .di { color: var(--muted); }
-  .figure .di.e { color: var(--ember); } .figure .di.g { color: var(--green); } .figure .di.r { color: var(--red); }
+  .figure .di.e { color: var(--ember); } .figure .di.c { color: var(--cyan); } .figure .di.y { color: #fcc624; } .figure .di.py { color: #5a9fd4; } .figure .di.g { color: var(--green); } .figure .di.r { color: var(--red); }
+
+  .bpy { color: #5a9fd4; } .blinux { color: #fcc624; } .bubuntu { color: #e95420; } .bapple { color: var(--fg); } .bfast { color: #05a395; }
+  .with { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 22px; }
+  .with span { display: inline-flex; align-items: center; gap: 8px; font: 13px var(--mono); color: var(--muted); padding: 7px 13px;
+               border: 1px solid var(--line); border-radius: 999px; background: var(--glass); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+  .with .i { width: 18px; height: 18px; }
+  .with .ember { color: var(--ember); } .with .cyan { color: var(--cyan); }
+  .bar span .i { width: 14px; height: 14px; vertical-align: -2px; margin-right: 6px; }
+  .plats { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  .plats span { display: inline-flex; align-items: center; gap: 9px; padding: 9px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--glass); font-size: 14px; color: var(--muted); }
+  .plats strong { color: var(--fg); font-weight: 600; }
+  .plats .i { width: 20px; height: 20px; }
 
   /* Steps. */
   .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
@@ -225,8 +237,8 @@
   .fit li strong { color: var(--fg); font-weight: 600; }
   .fit li { padding-left: 30px; }
   .fit li::before { content: ""; position: absolute; left: 0; top: 10px; width: 18px; height: 18px; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
-  .fit .yes li::before { background: var(--green); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m8 12.2 2.8 2.8 5.2-5.6'/%3E%3C/svg%3E"); }
-  .fit .no li::before { background: var(--red); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m9 9 6 6M15 9l-6 6'/%3E%3C/svg%3E"); }
+  .fit .yes li::before { background: var(--green); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10' /%3E %3Cpath d='m16 9-5.5 5.5L8 12' /%3E%3C/svg%3E"); }
+  .fit .no li::before { background: var(--red); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10' /%3E %3Cpath d='m15 9-6 6' /%3E %3Cpath d='m9 9 6 6' /%3E%3C/svg%3E"); }
   .fit .head { margin-bottom: 8px; }
   .fit .card { color: var(--fg); }
 
@@ -274,29 +286,43 @@
 </style>
 </head>
 <body>
-<!-- Icons: drawn for this page, 24x24 line style. -->
+<!--
+  Icons. Generic icons: Lucide v1.87.0 (lucide-static), ISC License.
+    Copyright (c) 2026 Lucide Icons and Contributors. Permission to use, copy, modify, and/or distribute this
+    software for any purpose with or without fee is hereby granted, provided that the above copyright notice and
+    this permission notice appear in all copies. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+    WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+  Brand logos: Simple Icons v16.39.0, CC0-1.0. Python, Linux, Ubuntu, Apple and FastAPI are trademarks of their
+  respective owners; their logos are used only to name what emberpool runs on or works with.
+-->
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
-  <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M20 9h2.5M20 15h2.5M1.5 9H4M1.5 15H4"/></symbol>
-  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 2.5 7.5 12 12.5l9.5-5z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16.5 9.5 5 9.5-5"/></symbol>
-  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.8 8-10V5.2L12 2 4 5.2V12c0 6.2 8 10 8 10z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol>
-  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c2.6 2.6 3.9 5.8 3.9 9.5s-1.3 6.9-3.9 9.5c-2.6-2.6-3.9-5.8-3.9-9.5S9.4 5.1 12 2.5z"/></symbol>
-  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/><path d="m9 15 3 3 3-3M12 11v7"/></symbol>
-  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="19" height="7.5" rx="2"/><rect x="2.5" y="13.5" width="19" height="7.5" rx="2"/><path d="M6.5 6.75h.01M6.5 17.25h.01M10 6.75h7M10 17.25h7"/></symbol>
-  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="17" rx="2.5"/><path d="m6.5 9 3.5 3-3.5 3M12.5 15.5h5"/></symbol>
-  <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16.2V7.8a1.8 1.8 0 0 0-.9-1.6l-7.2-4.1a1.8 1.8 0 0 0-1.8 0L3.9 6.2A1.8 1.8 0 0 0 3 7.8v8.4a1.8 1.8 0 0 0 .9 1.6l7.2 4.1a1.8 1.8 0 0 0 1.8 0l7.2-4.1a1.8 1.8 0 0 0 .9-1.6z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></symbol>
-  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/></symbol>
-  <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 13.5h7L10 22l9-11.5h-7z"/></symbol>
-  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 14.5h10L18 6M10 10.5v6M14 10.5v6"/></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10.5" rx="2.2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11M12 15v2.5"/></symbol>
-  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m8 12.2 2.8 2.8 5.2-5.6"/></symbol>
-  <symbol id="i-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
-  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
-  <symbol id="i-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3.5l2.5-7 4.5 14 2.5-7H21"/></symbol>
-  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2.5 2.5 0 0 1 2.5-2.5H20v17H6.5A2.5 2.5 0 0 0 4 22"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/></symbol>
-  <symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 22V3.5M4.5 4h12l-2 4 2 4h-12"/></symbol>
-  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/></symbol>
-  <symbol id="i-split" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4M18 3v6M6 21v-4"/><circle cx="6" cy="3" r=".01"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v2" /> <path d="M12 2v2" /> <path d="M17 20v2" /> <path d="M17 2v2" /> <path d="M2 12h2" /> <path d="M2 17h2" /> <path d="M2 7h2" /> <path d="M20 12h2" /> <path d="M20 17h2" /> <path d="M20 7h2" /> <path d="M7 20v2" /> <path d="M7 2v2" /> <rect x="4" y="4" width="16" height="16" rx="2" /> <rect x="8" y="8" width="8" height="8" rx="1" /></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /> <circle cx="12" cy="12" r="3" /></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /> <path d="m9 12 2 2 4-4" /></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" /></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M4 11V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-1" /> <path d="M4 15h8" /> <path d="m9 18 3-3-3-3" /></symbol>
+  <symbol id="i-fileout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2v5a1 1 0 0 0 1 1h5" /> <path d="M4 9.344V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2H6a2 2 0 0 1-1.821-1.172" /> <path d="m7 12-3 3" /> <path d="m7 18-3-3h8" /></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /> <rect width="20" height="8" x="2" y="14" rx="2" ry="2" /> <line x1="6" x2="6.01" y1="6" y2="6" /> <line x1="6" x2="6.01" y1="18" y2="18" /></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19h8" /> <path d="m4 17 6-6-6-6" /></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" /> <path d="m3.3 7 8.7 5 8.7-5" /> <path d="M12 22V12" /></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z" /></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6" /> <path d="M14 11v6" /> <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /> <path d="M3 6h18" /> <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" /></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="m16 9-5.5 5.5L8 12" /></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="m15 9-6 6" /> <path d="m9 9 6 6" /></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" /></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v16" /> <path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" /></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6" /> <path d="m8 6-6 6 6 6" /></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528" /></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8" /> <rect width="16" height="12" x="4" y="8" rx="2" /> <path d="M2 14h2" /> <path d="M20 14h2" /> <path d="M15 13v2" /> <path d="M9 13v2" /></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4" /></symbol>
+  <symbol id="b-python" viewBox="0 0 24 24" fill="currentColor"><path d="M11.858 0c-.978.005-1.913.088-2.736.234C6.7.662 6.26 1.558 6.26 3.21v2.182h5.725v.727H4.111c-1.664 0-3.121 1-3.577 2.903-.526 2.181-.549 3.542 0 5.82.407 1.694 1.379 2.902 3.043 2.902h1.969v-2.616c0-1.89 1.635-3.557 3.576-3.557h5.72c1.591 0 2.862-1.31 2.862-2.91v-5.45c0-1.553-1.309-2.718-2.863-2.977A18 18 0 0 0 11.858 0M8.762 1.755c.591 0 1.074.491 1.074 1.095 0 .601-.483 1.087-1.074 1.087A1.08 1.08 0 0 1 7.688 2.85c0-.604.48-1.095 1.074-1.095m9.656 4.364v2.543c0 1.971-1.671 3.63-3.577 3.63H9.122c-1.566 0-2.862 1.34-2.862 2.91v5.452c0 1.551 1.349 2.464 2.862 2.91 1.813.532 3.55.628 5.72 0 1.44-.418 2.862-1.258 2.862-2.91V18.47h-5.719v-.727h8.582c1.664 0 2.284-1.16 2.862-2.903.598-1.793.573-3.518 0-5.819-.41-1.656-1.196-2.903-2.862-2.903zm-3.216 13.807a1.08 1.08 0 0 1 1.074 1.088c0 .604-.48 1.094-1.074 1.094-.592 0-1.075-.49-1.075-1.094 0-.601.483-1.088 1.075-1.088"/></symbol>
+  <symbol id="b-linux" viewBox="0 0 24 24" fill="currentColor"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724 0-.02.006-.04.006-.06v.105a.086.086 0 01-.004-.021l-.004-.024a1.807 1.807 0 01-.15.706.953.953 0 01-.213.335.71.71 0 00-.088-.042c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 00-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402v-.02a1.21 1.21 0 00-.061-.4c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132h-.016c-.093 0-.176.03-.262.132a.8.8 0 00-.205.334 1.18 1.18 0 00-.09.4v.019c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 01-.018-.2v-.02a1.772 1.772 0 01.15-.768c.082-.22.232-.406.43-.533a.985.985 0 01.594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667v.004c.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267v-.015c-.012-.133-.04-.2-.082-.333a.613.613 0 00-.166-.267.248.248 0 00-.183-.064h-.021c-.071.006-.13.04-.186.132a.552.552 0 00-.12.27.944.944 0 00-.023.33v.015c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 01-.131.068 2.62 2.62 0 01-.275-.402 1.772 1.772 0 01-.155-.667 1.759 1.759 0 01.08-.668 1.43 1.43 0 01.283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.052.468h.003c.255.136.405.266.478.399v-.131a.571.571 0 01.016.47c-.123.31-.516.643-1.063.842v.002c-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 01-.448-.067 3.566 3.566 0 01-.322-.198c-.195-.135-.363-.332-.612-.465v-.005h-.005c-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.176-.131h.002v-.003c.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537v-.043c-.06-.003-.12 0-.18 0h-.016c.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.869v.003c-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 00-.402-.533 1.45 1.45 0 00-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 00.314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 01.647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.039.003.075.006.11.006.412 0 .73-.134.997-.268.29-.134.52-.334.74-.4h.005c.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.847.268l.003.003c.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.636 1.14l.003-.007v.018l-.003-.012c-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898l-.005-.003c-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.641-.984l.045-.022zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664.003.003c.243.533.754 1.064 1.189 1.637.434.598.77 1.131.729 1.57v.006c-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.123-1.23v-.004l.002-.003c.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.915-.47h.002v-.002c.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336zm7.159-9.074c-.435.201-.945.535-1.488.535-.542 0-.97-.267-1.28-.466-.154-.134-.28-.268-.373-.335-.164-.134-.144-.333-.074-.333.109.016.129.134.199.2.096.066.215.2.36.333.292.2.68.467 1.167.467.485 0 1.053-.267 1.398-.466.195-.135.445-.334.648-.467.156-.136.149-.267.279-.267.128.016.034.134-.147.332a8.097 8.097 0 01-.69.468zm-1.082-1.583V5.64c-.006-.02.013-.042.029-.05.074-.043.18-.027.26.004.063 0 .16.067.15.135-.006.049-.085.066-.135.066-.055 0-.092-.043-.141-.068-.052-.018-.146-.008-.163-.065zm-.551 0c-.02.058-.113.049-.166.066-.047.025-.086.068-.14.068-.05 0-.13-.02-.136-.068-.01-.066.088-.133.15-.133.08-.031.184-.047.259-.005.019.009.036.03.03.05v.02h.003z"/></symbol>
+  <symbol id="b-ubuntu" viewBox="0 0 24 24" fill="currentColor"><path d="M17.61.455a3.41 3.41 0 0 0-3.41 3.41 3.41 3.41 0 0 0 3.41 3.41 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41zM12.92.8C8.923.777 5.137 2.941 3.148 6.451a4.5 4.5 0 0 1 .26-.007 4.92 4.92 0 0 1 2.585.737A8.316 8.316 0 0 1 12.688 3.6 4.944 4.944 0 0 1 13.723.834 11.008 11.008 0 0 0 12.92.8zm9.226 4.994a4.915 4.915 0 0 1-1.918 2.246 8.36 8.36 0 0 1-.273 8.303 4.89 4.89 0 0 1 1.632 2.54 11.156 11.156 0 0 0 .559-13.089zM3.41 7.932A3.41 3.41 0 0 0 0 11.342a3.41 3.41 0 0 0 3.41 3.409 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41zm2.027 7.866a4.908 4.908 0 0 1-2.915.358 11.1 11.1 0 0 0 7.991 6.698 11.234 11.234 0 0 0 2.422.249 4.879 4.879 0 0 1-.999-2.85 8.484 8.484 0 0 1-.836-.136 8.304 8.304 0 0 1-5.663-4.32zm11.405.928a3.41 3.41 0 0 0-3.41 3.41 3.41 3.41 0 0 0 3.41 3.41 3.41 3.41 0 0 0 3.41-3.41 3.41 3.41 0 0 0-3.41-3.41z"/></symbol>
+  <symbol id="b-apple" viewBox="0 0 24 24" fill="currentColor"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
+  <symbol id="b-fastapi" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .0387C5.3729.0384.0003 5.3931 0 11.9988c-.001 6.6066 5.372 11.9628 12 11.9625 6.628.0003 12.001-5.3559 12-11.9625-.0003-6.6057-5.3729-11.9604-12-11.96m-.829 5.4153h7.55l-7.5805 5.3284h5.1828L5.279 18.5436q2.9466-6.5444 5.892-13.0896"/></symbol>
 </svg>
 <div class="bg" aria-hidden="true"><div class="glow a"></div><div class="glow b"></div></div>
 
@@ -323,9 +349,16 @@
       <a class="btn primary" href="https://github.com/SamarjitDebnath/emberpool">View on GitHub</a>
       <a class="btn ghost" href="https://github.com/SamarjitDebnath/emberpool/tree/main/docs">Read the docs</a>
     </div>
+    <div class="with" aria-label="Works with">
+      <span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>Python 3.12+</span>
+      <span><svg class="i blinux" aria-hidden="true"><use href="#b-linux"/></svg>Linux + KVM</span>
+      <span><svg class="i ember" aria-hidden="true"><use href="#i-flame"/></svg>Firecracker microVMs</span>
+      <span><svg class="i cyan" aria-hidden="true"><use href="#i-bot"/></svg>any AI agent</span>
+      <span><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg>aarch64 · x86_64</span>
+    </div>
 
     <div class="term reveal">
-      <div class="bar"><i></i><i></i><i></i><span>agent.py</span></div>
+      <div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>agent.py</span></div>
 <pre><code><span class="c"># one fresh VM per run; deny-by-default networking</span>
 <span class="k">from</span> emberpool <span class="k">import</span> SandboxPool
 
@@ -362,7 +395,7 @@
     <h2>Isolation you can verify, not just trust.</h2>
     <p class="sub">Agents run code they wrote a moment ago, and sometimes code someone tricked them into writing.</p>
     <div class="grid">
-      <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg></span><h3>A real VM boundary</h3><p>Each run gets its own Firecracker microVM under KVM with its own kernel, launched through the jailer. Code never shares the host kernel.</p></div>
+      <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-flame"/></svg></span><h3>A real VM boundary</h3><p>Each run gets its own Firecracker microVM under KVM with its own kernel, launched through the jailer. Code never shares the host kernel.</p></div>
       <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-zap"/></svg></span><h3>Fast from snapshots</h3><p>One template VM is booted with the agent running and snapshotted. Sandboxes are restored from it and kept warm; each run gets a fresh python3.</p></div>
       <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></span><h3>Evidence, not self-reporting</h3><p>DNS and connection decisions are made and logged on the host. The sandbox can't hide a lookup or a connection.</p></div>
     </div>
@@ -413,10 +446,10 @@
           <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4ade80"/></marker>
           <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#f87171"/></marker></defs>
         <rect class="bx" x="20" y="30" width="200" height="70" rx="12"/>
-        <use href="#i-terminal" x="40" y="47" width="16" height="16" class="di "/><text class="t" x="62" y="60">Your agent or app</text>
+        <use href="#i-bot" x="40" y="47" width="16" height="16" class="di c"/><text class="t" x="62" y="60">Your agent or app</text>
         <text class="m" x="40" y="82">await pool.run(code)</text>
         <rect class="bx host" x="250" y="20" width="590" height="160" rx="14"/>
-        <use href="#i-server" x="270" y="33" width="16" height="16" class="di g"/><text class="t" x="292" y="46">Host (Linux, root, KVM)</text>
+        <use href="#b-linux" x="270" y="33" width="16" height="16" class="di y"/><text class="t" x="292" y="46">Host (Linux, root, KVM)</text>
         <rect class="bx hot" x="270" y="62" width="160" height="96" rx="10"/>
         <use href="#i-layers" x="285" y="75" width="16" height="16" class="di e"/><text class="t" x="307" y="88">SandboxPool</text>
         <text class="m" x="285" y="108">warm VMs, ledger</text>
@@ -436,7 +469,7 @@
         <path class="wall" d="M20 206 H840"/>
         <text class="w" x="24" y="224">trust boundary: everything below is hostile</text>
         <rect class="bx guest" x="250" y="240" width="370" height="120" rx="14"/>
-        <use href="#i-box" x="270" y="253" width="16" height="16" class="di r"/><text class="t" x="292" y="266">Firecracker microVM (jailed)</text>
+        <use href="#i-flame" x="270" y="253" width="16" height="16" class="di e"/><text class="t" x="292" y="266">Firecracker microVM (jailed)</text>
         <text class="m" x="270" y="288">own kernel, 1 vCPU, 512 MiB, 1 GiB disk</text>
         <text class="m" x="270" y="308">own network namespace, default deny</text>
         <text class="m" x="270" y="328">agent on vsock, fresh python3 per run</text>
@@ -475,7 +508,7 @@
         <text class="m" x="246" y="120">shrinks when idle</text>
         <path class="edge" d="M410 83 H442" marker-end="url(#ah2)"/>
         <rect class="bx guest" x="450" y="40" width="180" height="86" rx="12"/>
-        <use href="#i-play" x="466" y="53" width="16" height="16" class="di r"/><text class="t" x="488" y="66">One run</text>
+        <use href="#b-python" x="466" y="53" width="16" height="16" class="di py"/><text class="t" x="488" y="66">One run</text>
         <text class="m" x="466" y="86">clock set from host</text>
         <text class="m" x="466" y="104">files in, code runs</text>
         <text class="m" x="466" y="120">host kills at timeout</text>
@@ -497,15 +530,15 @@
     <h2>Four patterns cover most uses.</h2>
     <p class="sub">All of these are the real 0.2 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
     <div class="recipes">
-      <div><h3><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
-        <div class="term"><div class="bar"><i></i><i></i><i></i><span>run.py</span></div>
+      <div><h3><span class="ib c"><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg></span>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>run.py</span></div>
 <pre><code><span class="k">async with</span> SandboxPool(size=<span class="n">4</span>) <span class="k">as</span> pool:
     r = <span class="k">await</span> pool.run(<span class="s">"print(2 + 2)"</span>, timeout=<span class="n">30</span>)
     <span class="k">if</span> r.error:          <span class="c"># host-recorded</span>
         ...
     print(r.stdout)       <span class="c"># untrusted</span></code></pre></div></div>
       <div><h3><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span>Allow a domain and audit it</h3><p>Name domains, not IPs. The trace lists every lookup and connection.</p>
-        <div class="term"><div class="bar"><i></i><i></i><i></i><span>network.py</span></div>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>network.py</span></div>
 <pre><code>pool = SandboxPool(size=<span class="n">2</span>, network=<span class="s">"allow:pypi.org"</span>)
 <span class="k">async with</span> pool:
     r = <span class="k">await</span> pool.run(code, timeout=<span class="n">60</span>)
@@ -513,7 +546,7 @@
         print(event)
     <span class="k">assert</span> r.trace.complete</code></pre></div></div>
       <div><h3><span class="ib g"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg></span>Files in and out</h3><p>Off unless the pool has a <code>FilePolicy</code>. The host decides every byte that moves.</p>
-        <div class="term"><div class="bar"><i></i><i></i><i></i><span>files.py</span></div>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>files.py</span></div>
 <pre><code>policy = FilePolicy(inbound=<span class="k">True</span>, outbound=<span class="k">True</span>)
 <span class="k">async with</span> SandboxPool(size=<span class="n">2</span>, files=policy) <span class="k">as</span> pool:
     r = <span class="k">await</span> pool.run(
@@ -523,8 +556,8 @@
     )
     png = r.outputs.get(<span class="s">"chart.png"</span>)  <span class="c"># untrusted</span>
     print(r.files_out, r.outputs_refused)</code></pre></div></div>
-      <div><h3><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></span>Behind a web service</h3><p>Elastic for bursts, back to <code>min_size</code> when idle. Run <strong>one</strong> server worker: each worker would start its own pool.</p>
-        <div class="term"><div class="bar"><i></i><i></i><i></i><span>service.py</span></div>
+      <div><h3><span class="ib g"><svg class="i bfast" aria-hidden="true"><use href="#b-fastapi"/></svg></span>Behind a web service</h3><p>Elastic for bursts, back to <code>min_size</code> when idle. Run <strong>one</strong> server worker: each worker would start its own pool.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>service.py</span></div>
 <pre><code>pool = SandboxPool(
     max_size=<span class="n">16</span>, min_size=<span class="n">2</span>, idle_ttl=<span class="n">300</span>,
 )  <span class="c"># enter it in the app's lifespan</span>
@@ -552,7 +585,7 @@ print(pool.stats())</code></pre></div></div>
         <path class="wall" d="M330 20 V210"/>
         <text class="w" x="338" y="36">trust boundary</text>
         <rect class="bx guest" x="580" y="30" width="260" height="170" rx="14"/>
-        <use href="#i-box" x="600" y="43" width="16" height="16" class="di r"/><text class="t" x="622" y="56">MicroVM, one run</text>
+        <use href="#i-flame" x="600" y="43" width="16" height="16" class="di e"/><text class="t" x="622" y="56">MicroVM, one run</text>
         <text class="m" x="600" y="84">in/data.csv   read-only</text>
         <text class="m" x="600" y="104">code runs</text>
         <text class="m" x="600" y="124">out/chart.png written</text>
@@ -619,6 +652,12 @@ print(pool.stats())</code></pre></div></div>
 <span class="ok"></span>iproute2, nftables, e2fsprogs
 <span class="n">[warn]</span> runs as root; one process owns the pool</code></pre>
     </div>
+    <div class="plats">
+      <span><svg class="i blinux" aria-hidden="true"><use href="#b-linux"/></svg><strong>Linux</strong> aarch64, x86_64 · verified</span>
+      <span><svg class="i bubuntu" aria-hidden="true"><use href="#b-ubuntu"/></svg><strong>Ubuntu 24.04</strong> tested host</span>
+      <span><svg class="i bapple" aria-hidden="true"><use href="#b-apple"/></svg><strong>macOS</strong> in a Linux VM (M3+, macOS 15+)</span>
+      <span><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg><strong>Windows 11</strong> via WSL2 · untested</span>
+    </div>
   </section>
 
   <section id="docs" class="reveal">
@@ -634,6 +673,7 @@ print(pool.stats())</code></pre></div></div>
 
   <footer>
     <span>emberpool · <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/LICENSE">MIT license</a></span>
+    <span>Icons: Lucide (ISC), Simple Icons (CC0); logos are their owners' trademarks</span>
     <span>alpha: APIs may change · no benchmarks yet, development measurements only</span>
   </footer>
 </main>
