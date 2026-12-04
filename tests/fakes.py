@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from emberpool._files import check_outputs
 from emberpool._names import validate_netns, validate_vm_id
 from emberpool._types import (
     ConnEvent,
     DnsEvent,
     ExecError,
     ExecResult,
+    FilePolicy,
     IsolationError,
     NetHandle,
     NetworkPolicy,
@@ -46,6 +48,9 @@ class FakeEngine:
     vmgenid_ok:    what check_vmgenid returns.
     restore_delay: seconds each restore takes.
     changes:       what list_changes returns.
+    out_files:     the guest's out/ folder as read_outputs sees it: path ->
+                   content, or path -> a refusal reason ("not a regular
+                   file") for something that is not a regular file.
     """
 
     fail_build: bool = False
@@ -53,6 +58,7 @@ class FakeEngine:
     vmgenid_ok: bool = True
     restore_delay: float = 0.0
     changes: tuple[str, ...] = ()
+    out_files: dict[str, bytes | str] = field(default_factory=dict)
 
     template: Template | None = None
     vms: dict[str, FakeVM] = field(default_factory=dict)
@@ -108,6 +114,34 @@ class FakeEngine:
         if fake.running:
             raise RuntimeError(f"fake: list_changes before kill for {vm.vm_id}")
         return self.changes
+
+    async def read_outputs(
+        self, vm: VMHandle, paths: Sequence[str], limits: FilePolicy
+    ) -> tuple[Mapping[str, bytes], Mapping[str, str]]:
+        """Same rules as the real engine: only after kill, only the paths
+        asked for, per-file and total caps, fixed reasons."""
+        wanted = check_outputs(paths, limits)
+        self.calls.append(("read_outputs", vm.vm_id))
+        fake = self.vms.get(vm.vm_id)
+        if fake is None or not fake.scratch:
+            raise RuntimeError(f"fake: no scratch drive for {vm.vm_id}")
+        if fake.running:
+            raise RuntimeError(f"fake: read_outputs before kill for {vm.vm_id}")
+        outputs: dict[str, bytes] = {}
+        refused: dict[str, str] = {}
+        total = 0
+        for path in wanted:
+            item = self.out_files.get(path)
+            if item is None:
+                refused[path] = "missing"
+            elif isinstance(item, str):
+                refused[path] = item
+            elif len(item) > limits.max_out_bytes or total + len(item) > limits.max_out_bytes:
+                refused[path] = "too large"
+            else:
+                total += len(item)
+                outputs[path] = item
+        return outputs, refused
 
     async def cleanup(self, vm: VMHandle) -> None:
         self.calls.append(("cleanup", vm.vm_id))
@@ -203,15 +237,25 @@ class FakeExecClient:
     behaviour: maps code to an ExecResult (default echoes the code).
     delay:     seconds each run takes; longer than `timeout` raises TimeoutError.
     fail:      raise ExecError from every run.
+    files:     the input files of each run, in call order (None for none).
     """
 
     behaviour: Behaviour = _echo
     delay: float = 0.0
     fail: bool = False
     calls: list[tuple[Path, str, float]] = field(default_factory=list)
+    files: list[dict[str, bytes] | None] = field(default_factory=list)
 
-    async def run(self, vsock_path: Path, code: str, timeout: float) -> ExecResult:
+    async def run(
+        self,
+        vsock_path: Path,
+        code: str,
+        timeout: float,
+        *,
+        files: Mapping[str, bytes] | None = None,
+    ) -> ExecResult:
         self.calls.append((vsock_path, code, timeout))
+        self.files.append(None if files is None else dict(files))
         if self.fail:
             raise ExecError("fake: connection refused")
         async with asyncio.timeout(timeout):

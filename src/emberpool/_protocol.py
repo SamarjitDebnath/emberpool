@@ -7,7 +7,8 @@ A frame is a 4-byte big-endian unsigned length followed by that many bytes of
 UTF-8 JSON. The length is checked against MAX_FRAME before anything is read
 or allocated.
 
-Request  {"v": 2, "code": str, "timeout": number, "host_time_ns": int, "files": null}
+Request  {"v": 2, "code": str, "timeout": number, "host_time_ns": int,
+          "files": null | {relpath: base64 str, ...}}
 Response {"v": 2, "stdout": str, "stderr": str, "exit_code": int}
 
 "host_time_ns" is the host's wall clock (time.time_ns()) taken just before the
@@ -15,19 +16,33 @@ request is sent; the agent sets the guest clock to it before running the code,
 because a clone restored from an old snapshot resumes with the snapshot's
 time. It must be an integer (not a bool) in [HOST_TIME_MIN_NS, HOST_TIME_MAX_NS).
 
-"files" is reserved for file transfer. For now it may be absent or null;
-anything else is rejected. Decoding is strict: exact key sets, exact types, no
-NaN or Infinity, no duplicate keys, unknown versions (including v1) rejected.
+"files" carries input files pushed by the host: absent or null for none,
+otherwise an object of 1..MAX_FILES entries mapping a relative path (see
+check_relpath) to its content in canonical standard base64, at most
+MAX_IN_BYTES decoded in total. The agent writes them under
+GUEST_WORKDIR/IN_DIR before the code starts. Nothing about files ever travels
+from the guest to the host: outputs are read by the host from the scratch
+drive after the VM is killed, at GUEST_WORKDIR/OUT_DIR.
+
+Requests may be larger than responses (MAX_REQUEST_FRAME, read only by the
+agent) so that the largest code plus the largest inputs always fit; the host
+reads responses with MAX_FRAME. Decoding is strict: exact key sets, exact
+types, no NaN or Infinity, no duplicate keys, unknown versions (including v1)
+rejected.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import math
+import re
 import socket
 import struct
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,14 +50,24 @@ __all__ = [
     "PROTOCOL_VERSION",
     "HEADER_SIZE",
     "MAX_FRAME",
+    "MAX_REQUEST_FRAME",
     "MAX_CODE_BYTES",
     "MAX_OUTPUT_BYTES",
     "MAX_TIMEOUT",
     "HOST_TIME_MIN_NS",
     "HOST_TIME_MAX_NS",
+    "MAX_IN_BYTES",
+    "MAX_FILES",
+    "MAX_PATH_DEPTH",
+    "MAX_COMPONENT_CHARS",
+    "GUEST_WORKDIR",
+    "IN_DIR",
+    "OUT_DIR",
     "ProtocolError",
     "Request",
     "Response",
+    "check_relpath",
+    "check_files",
     "frame",
     "parse_header",
     "encode_request",
@@ -71,6 +96,31 @@ _EXIT_CODE_RANGE = (-(2**31), 2**31 - 1)
 HOST_TIME_MIN_NS = 1_577_836_800 * 10**9
 HOST_TIME_MAX_NS = 4_102_444_800 * 10**9
 
+# File transfer. Protocol-level ceilings; a pool's FilePolicy is lower or equal.
+MAX_IN_BYTES = 8 * 1024 * 1024  # decoded input bytes per request, all files
+MAX_FILES = 256  # input files per request
+MAX_PATH_DEPTH = 8
+MAX_COMPONENT_CHARS = 64
+_COMPONENT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# Each run's working directory in the guest (on the overlay, so on the
+# scratch drive's upper layer) and its input and output folders.
+GUEST_WORKDIR = "/tmp/ep-run"
+IN_DIR = "in"
+OUT_DIR = "out"
+
+
+def _b64_len(n: int) -> int:
+    return 4 * ((n + 2) // 3)
+
+
+# Largest request: code with every byte JSON-escaped (6 bytes each), every
+# input byte base64-encoded, and per file the quoted path, key syntax and
+# padding. Requests are read only by the agent; the host never reads one.
+_MAX_PATH_CHARS = MAX_PATH_DEPTH * (MAX_COMPONENT_CHARS + 1)
+_REQUEST_WORST = 6 * MAX_CODE_BYTES + _b64_len(MAX_IN_BYTES) + MAX_FILES * (_MAX_PATH_CHARS + 16) + 1024
+MAX_REQUEST_FRAME = 20 * 1024 * 1024
+assert _REQUEST_WORST <= MAX_REQUEST_FRAME
+
 _REQUEST_KEYS = frozenset({"v", "code", "timeout", "host_time_ns", "files"})
 _REQUEST_REQUIRED = frozenset({"v", "code", "timeout", "host_time_ns"})
 _RESPONSE_KEYS = frozenset({"v", "stdout", "stderr", "exit_code"})
@@ -85,6 +135,8 @@ class Request:
     code: str
     timeout: float
     host_time_ns: int
+    # Input files as (relpath, content), already validated by check_files.
+    files: tuple[tuple[str, bytes], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,10 +277,105 @@ def _check_exit_code(value: object) -> int:
     return value
 
 
-def encode_request(code: str, timeout: float, host_time_ns: int | None = None) -> bytes:
+def check_relpath(path: object) -> str:
+    """Return `path` if it is a safe relative file path, else raise
+    ProtocolError. Safe means: a str in normal form (no leading or trailing
+    slash, no empty, "." or ".." components), 1..MAX_PATH_DEPTH components,
+    each 1..MAX_COMPONENT_CHARS characters of [A-Za-z0-9._-] and not made of
+    dots only. Used by the host before sending and by the agent on receipt."""
+    if not isinstance(path, str):
+        raise ProtocolError("file path must be a string")
+    if not 0 < len(path) <= _MAX_PATH_CHARS:
+        raise ProtocolError(f"file path length out of range: {len(path)}")
+    parts = path.split("/")
+    if len(parts) > MAX_PATH_DEPTH:
+        raise ProtocolError(f"file path deeper than {MAX_PATH_DEPTH}: {path!r}")
+    for part in parts:
+        if _COMPONENT_RE.fullmatch(part) is None:
+            raise ProtocolError(f"bad file path component in {path!r}")
+        if part.strip(".") == "":
+            raise ProtocolError(f"dot-only file path component in {path!r}")
+    return path
+
+
+def check_files(
+    items: Iterable[tuple[object, object]], max_files: int = MAX_FILES, max_bytes: int = MAX_IN_BYTES
+) -> tuple[tuple[str, bytes], ...]:
+    """Validate (path, content) pairs: at most `max_files`, each path safe
+    (check_relpath), no duplicates, no path that is also the parent folder of
+    another, content bytes, at most `max_bytes` in total. Returns them as a
+    tuple of (str, bytes) in the given order. Raises ProtocolError."""
+    out: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    total = 0
+    for path, data in items:
+        if len(out) >= max_files:
+            raise ProtocolError(f"too many files: more than {max_files}")
+        p = check_relpath(path)
+        if p in seen:
+            raise ProtocolError(f"duplicate file path: {p!r}")
+        if not isinstance(data, bytes):
+            raise ProtocolError(f"content of {p!r} must be bytes")
+        total += len(data)
+        if total > max_bytes:
+            raise ProtocolError(f"files too large: more than {max_bytes} bytes in total")
+        seen.add(p)
+        out.append((p, data))
+    for p in seen:
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in seen:
+                raise ProtocolError(f"file path {p!r} is below another file")
+    return tuple(out)
+
+
+def _encode_files(files: Mapping[str, bytes] | None) -> dict[str, str] | None:
+    if files is None:
+        return None
+    if not isinstance(files, Mapping):
+        raise ProtocolError("files must be a mapping of path to bytes")
+    checked = check_files(files.items())
+    if not checked:
+        return None
+    return {p: base64.b64encode(data).decode("ascii") for p, data in checked}
+
+
+def _decode_files(value: object) -> tuple[tuple[str, bytes], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, dict) or not value:
+        raise ProtocolError("files must be null or a non-empty object")
+    if len(value) > MAX_FILES:
+        raise ProtocolError(f"too many files: {len(value)} > {MAX_FILES}")
+    limit = _b64_len(MAX_IN_BYTES)
+    pairs: list[tuple[object, object]] = []
+    for path, text in value.items():
+        check_relpath(path)
+        if not isinstance(text, str):
+            raise ProtocolError(f"content of {path!r} must be a base64 string")
+        if len(text) > limit:
+            raise ProtocolError(f"content of {path!r} too large")
+        try:
+            raw = text.encode("ascii")
+            data = binascii.a2b_base64(raw, strict_mode=True) if raw else b""
+        except (UnicodeEncodeError, binascii.Error, ValueError):
+            raise ProtocolError(f"content of {path!r} is not valid base64") from None
+        if base64.b64encode(data) != raw:
+            raise ProtocolError(f"content of {path!r} is not canonical base64")
+        pairs.append((path, data))
+    return check_files(pairs)
+
+
+def encode_request(
+    code: str,
+    timeout: float,
+    host_time_ns: int | None = None,
+    files: Mapping[str, bytes] | None = None,
+) -> bytes:
     """Build a complete request frame (header included). `host_time_ns`
     defaults to time.time_ns() now; senders pass it explicitly when they
-    encode just before sending."""
+    encode just before sending. `files` maps relative paths to content (see
+    check_files); None or empty sends no files."""
     if host_time_ns is None:
         host_time_ns = time.time_ns()
     req = Request(
@@ -243,25 +390,27 @@ def encode_request(code: str, timeout: float, host_time_ns: int | None = None) -
                 "code": req.code,
                 "timeout": req.timeout,
                 "host_time_ns": req.host_time_ns,
-                "files": None,
+                "files": _encode_files(files),
             }
-        )
+        ),
+        MAX_REQUEST_FRAME,
     )
 
 
 def decode_request(payload: bytes) -> Request:
     """Validate a request payload (header already stripped)."""
+    if len(payload) > MAX_REQUEST_FRAME:
+        raise ProtocolError(f"request too large: {len(payload)} > {MAX_REQUEST_FRAME}")
     data = _loads(payload)
     keys = set(data)
     if not _REQUEST_REQUIRED <= keys or not keys <= _REQUEST_KEYS:
         raise ProtocolError(f"bad request keys: {sorted(keys)}")
     _check_version(data)
-    if data.get("files") is not None:
-        raise ProtocolError(f"files is not supported in protocol v{PROTOCOL_VERSION}")
     return Request(
         _check_str("code", data["code"], MAX_CODE_BYTES),
         _check_timeout(data["timeout"]),
         _check_host_time(data["host_time_ns"]),
+        _decode_files(data.get("files")),
     )
 
 

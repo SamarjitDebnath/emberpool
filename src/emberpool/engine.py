@@ -2,14 +2,17 @@
 
 Lifecycle of one sandbox, as the pool drives it:
 
+    inputs, paths = _files.check_request(file_policy, files, outputs)  # before a VM is taken
     net = await netpolicy.setup(vm_id, index, policy)
     try:
         vm = await engine.restore(template, vm_id, net.netns)
         try:
-            result = await exec_client.run(vm.vsock_path, code, timeout)
+            result = await exec_client.run(vm.vsock_path, code, timeout, files=dict(inputs) or None)
         finally:
             await engine.kill(vm)            # VM process gone, scratch drive kept
             changes = await engine.list_changes(vm)
+            if paths:  # only with a FilePolicy that allows outbound
+                outputs, refused = await engine.read_outputs(vm, paths, file_policy)
             await engine.cleanup(vm)         # scratch drive and chroot removed
     finally:
         await netpolicy.teardown(net)
@@ -20,7 +23,7 @@ and safe to call after a partial failure (docs/40-rules.md rule 12).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -29,6 +32,7 @@ from emberpool._types import (
     ConnEvent,
     DnsEvent,
     ExecResult,
+    FilePolicy,
     NetHandle,
     NetworkPolicy,
     Template,
@@ -73,6 +77,22 @@ class Engine(Protocol):
         and caps entries and time. Advisory: end state only."""
         ...
 
+    async def read_outputs(
+        self, vm: VMHandle, paths: Sequence[str], limits: FilePolicy
+    ) -> tuple[Mapping[str, bytes], Mapping[str, str]]:
+        """Read exactly `paths` (relative to the run's out/ folder) from the
+        VM's scratch drive. Called after kill, before cleanup. Reads with
+        userspace tools only, never mounts, never writes the content to disk,
+        and never reads a path that was not asked for. Only regular files with
+        a single link are read; anything else is refused per file.
+
+        Returns (outputs, refused): content by path, and for every other
+        requested path one fixed reason from OUTPUT_REFUSALS. Each file and
+        the total are capped at limits.max_out_bytes; the time is capped by
+        the engine. Raises ValueError for bad `paths` (checked against
+        `limits` again) and EmberpoolError if the drive cannot be read."""
+        ...
+
     async def cleanup(self, vm: VMHandle) -> None:
         """Remove the scratch drive, chroot and any other per-VM files. Kills the
         VM first if it is still running. Idempotent."""
@@ -114,9 +134,18 @@ class NetPolicy(Protocol):
 class ExecClient(Protocol):
     """Host side of the vsock exec channel."""
 
-    async def run(self, vsock_path: Path, code: str, timeout: float) -> ExecResult:
+    async def run(
+        self,
+        vsock_path: Path,
+        code: str,
+        timeout: float,
+        *,
+        files: Mapping[str, bytes] | None = None,
+    ) -> ExecResult:
         """Send `code` to the guest agent behind the Firecracker vsock Unix socket
-        at `vsock_path` and return its reply. Raises ExecError on refused
+        at `vsock_path` and return its reply. `files` (already checked against
+        the pool's FilePolicy) are pushed in the request and written by the
+        agent under the run's in/ folder before the code starts. Raises ExecError on refused
         connections, short reads and bad or oversized frames, and TimeoutError
         if no reply arrives within `timeout` plus a small margin. The pool, not
         the client, enforces the wall-clock limit by killing the VM."""
