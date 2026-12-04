@@ -165,6 +165,15 @@
   .badge.adv { color: var(--amber); background: rgba(255, 181, 71, .1); border: 1px solid rgba(255, 181, 71, .25); }
   .badge.guest { color: var(--red); background: rgba(248, 113, 113, .1); border: 1px solid rgba(248, 113, 113, .25); }
 
+  /* Demo recording. */
+  .demo img { display: block; width: 100%; height: auto; }
+
+  /* Development measurements. */
+  .warn { margin: 0 0 20px; padding: 16px 18px; border-radius: 14px; border: 1px solid rgba(255, 181, 71, .35); background: rgba(255, 181, 71, .07); color: var(--fg); font-size: 15px; }
+  .warn strong { color: var(--amber); }
+  .numbers td { font-variant-numeric: tabular-nums; }
+  .numbers td small { display: block; color: var(--dim); font: 12.5px var(--mono); }
+
   /* Requirements as a check run. */
   .checks .ok::before { content: "[ ok ] "; }
 
@@ -189,7 +198,8 @@
     .hero { margin-top: 56px; }
     section { margin-top: 80px; }
     .steps li { grid-template-columns: 40px 1fr; }
-    th:nth-child(2), td:nth-child(2) { display: none; }
+    .trust th:nth-child(2), .trust td:nth-child(2) { display: none; }
+    .numbers th:nth-child(4), .numbers td:nth-child(4), .numbers th:nth-child(5), .numbers td:nth-child(5) { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -207,6 +217,7 @@
     <a href="#why">Why</a>
     <a href="#how">How</a>
     <a href="#trust">Trust</a>
+    <a href="#numbers">Numbers</a>
     <a href="#docs">Docs</a>
     <a class="gh" href="https://github.com/SamarjitDebnath/emberpool">GitHub</a>
   </div>
@@ -217,7 +228,7 @@
     <div class="prompt"><b>root@host</b>:<em>~</em># pool.run(untrusted_code)</div>
     <h1>A disposable microVM for <span class="grad">every piece of code</span> your agent runs.</h1>
     <p class="lede">A Python library that hands out Firecracker microVMs from a warm pool, destroys each one after a single run, and records on the host what the code tried to do over the network.</p>
-    <span class="pill"><i></i>v0.1 · pre-alpha · aarch64 linux · not yet released</span>
+    <span class="pill"><i></i>v0.1.0a1 · pre-alpha · on PyPI · aarch64 linux verified</span>
     <div class="actions">
       <a class="btn primary" href="https://github.com/SamarjitDebnath/emberpool">View on GitHub</a>
       <a class="btn ghost" href="https://github.com/SamarjitDebnath/emberpool/tree/main/docs">Read the docs</a>
@@ -246,6 +257,16 @@
     </div>
   </header>
 
+  <section id="demo" class="reveal">
+    <div class="tag">demo</div>
+    <h2>Two runs, two fresh VMs.</h2>
+    <p class="sub">The first run reaches the allowlisted pypi.org. The second tries example.com and a direct connection to 1.1.1.1; both are blocked, and the host trace shows it. Lines marked <code>guest</code> are what the code printed; lines marked <code>host</code> come from the resolver and nftables.</p>
+    <div class="term demo" style="margin-top: 0">
+      <div class="bar"><i></i><i></i><i></i><span>examples/demo.py, recorded in a development VM (pool startup cut)</span></div>
+      <img src="https://raw.githubusercontent.com/SamarjitDebnath/emberpool/main/docs/assets/demo.gif" width="1120" height="600" loading="lazy" alt="Terminal recording: run 1 fetches pypi.org and the host trace shows the DNS answer and an allowed connection; run 2 tries example.com and 1.1.1.1, and the host trace shows NXDOMAIN and a dropped connection.">
+    </div>
+  </section>
+
   <section id="why" class="reveal">
     <div class="tag">why</div>
     <h2>Isolation you can verify, not just trust.</h2>
@@ -273,7 +294,7 @@
     <div class="tag">trust model</div>
     <h2>What you can trust in a result.</h2>
     <p class="sub">Treat host-recorded fields as evidence and guest-reported fields as a convenience.</p>
-    <div class="table">
+    <div class="table trust">
       <table>
         <tr><th>Field</th><th>Recorded by</th><th>Trust</th></tr>
         <tr><td><code>trace</code></td><td>Host resolver and nftables</td><td><span class="badge host">host</span>Complete; the guest can't alter it</td></tr>
@@ -285,17 +306,34 @@
     </div>
   </section>
 
+  <section id="numbers" class="reveal">
+    <div class="tag">development measurements</div>
+    <h2>Measured in VMs, not on bare metal.</h2>
+    <p class="warn"><strong>Not a benchmark.</strong> Both hosts below are virtual machines running Firecracker under nested virtualization, which inflates timings; the project's docs estimate 2 to 3x. These numbers show the harness works and where the time goes. They say nothing about bare-metal speed, and they are not for comparison with other tools. Bare-metal numbers come later.</p>
+    <div class="table numbers">
+      <table>
+        <tr><th>Host</th><th>Snapshot restore<br>p50 / p99</th><th>Warm run<br>p50 / p99</th><th>Throughput</th><th>Cold boot<br>p50</th></tr>
+        <tr><td>Lima VM on Apple Silicon<small>aarch64 · 4 vCPU · 8 GiB · nested</small></td><td>25 / 29 ms</td><td>846 / 961 ms</td><td>1.1 runs/s</td><td>3.0 s</td></tr>
+        <tr><td>GitHub-hosted runner, AMD EPYC<small>x86_64 · 4 vCPU · 16 GiB · nested</small></td><td>33 / 38 ms</td><td>346 / 563 ms</td><td>6.0 runs/s</td><td>5.0 s</td></tr>
+      </table>
+    </div>
+    <div class="note">Pool size 4, 50 timed runs and 50 concurrent runs per host, network deny, no failed runs; measured Dec 4, 2026. <strong>Warm run</strong> is <code>pool.run("print(1)")</code> from call to result with an idle VM ready: it includes starting a fresh <code>python3</code> in the guest and tearing the VM down. <strong>Snapshot restore</strong> is one VM restored from the template. <strong>Cold boot</strong> is a full kernel boot to agent ready, plus the snapshot. The x86_64 row is emberpool's first run on x86_64; its test suite has not run there yet, so x86_64 stays unverified. Method: <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/bench/method.md">docs/bench/method.md</a>.</div>
+  </section>
+
   <section id="requirements" class="reveal">
     <div class="tag">requirements</div>
     <h2>What the host needs.</h2>
     <div class="term" style="margin-top: 24px">
       <div class="bar"><i></i><i></i><i></i><span>~/emberpool</span></div>
-<pre class="checks"><code><span class="ps">$</span> make check
-<span class="ok"></span>Linux with KVM, aarch64 (the only architecture verified so far)
-<span class="ok"></span>Firecracker v1.18.0 and its jailer
-<span class="ok"></span>6.1 guest kernel with device-tree VMGenID
-<span class="ok"></span>Python 3.12+ and uv
-<span class="ok"></span>iproute2, nftables, e2fsprogs; Docker to build the guest image
+<pre class="checks"><code><span class="ps">$</span> python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+<span class="ps">$</span> pip install --pre emberpool
+<span class="ps">$</span> sudo .venv/bin/emberpool setup
+<span class="ps">$</span> sudo .venv/bin/emberpool check
+<span class="ok"></span>Linux with KVM; aarch64 verified, x86_64 not yet
+<span class="ok"></span>Firecracker v1.18.0 and its jailer, installed by setup
+<span class="ok"></span>6.1 guest kernel with VMGenID and the guest image, installed by setup
+<span class="ok"></span>Python 3.12+
+<span class="ok"></span>iproute2, nftables, e2fsprogs
 <span class="n">[warn]</span> runs as root in v0.1</code></pre>
     </div>
   </section>
@@ -313,7 +351,7 @@
 
   <footer>
     <span>emberpool · <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/LICENSE">MIT license</a></span>
-    <span>pre-alpha: APIs may change · no performance numbers published yet</span>
+    <span>pre-alpha: APIs may change · no benchmarks yet, development measurements only</span>
   </footer>
 </main>
 
