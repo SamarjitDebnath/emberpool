@@ -1,0 +1,96 @@
+name: WSL2 tests (x86_64)
+
+# The full test suite as root, vm tests included, on a self-hosted runner inside
+# WSL2 on the maintainer's Windows 11 PC (WSL2 plan, Phase 3). WSL2 is a Hyper-V
+# VM, so /dev/kvm is nested virtualization: never report these timings as
+# benchmarks. Setup: docs/ci-wsl-runner.md.
+#
+# Started by hand only. The runner is a personal machine and this job runs repo
+# code as root there, so it must never run on push, pull_request or schedule,
+# and never from a fork.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One machine, one pool per network namespace: queue runs, never overlap them.
+concurrency:
+  group: wsl-tests
+  cancel-in-progress: false
+
+env:
+  EMBERPOOL_TEST_PREFIX: ep-wsl
+  # A setup folder for this run only, removed by `emberpool teardown` at the
+  # end. Never /var/lib/emberpool, which the machine's owner may use.
+  EP_DIR: /var/lib/ep-wsl-ci-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  wsl-tests:
+    if: github.repository == 'SamarjitDebnath/emberpool'
+    runs-on: [self-hosted, Linux, X64, wsl]
+    timeout-minutes: 90
+    steps:
+      # A private venv in the runner's temp folder, never .venv in the
+      # checkout; removed at the end. Overrides any value in the runner's
+      # environment so no other venv is used.
+      - name: Private venv path
+        run: echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/ep-wsl-venv" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Host
+        run: |
+          uname -a
+          cat /proc/version
+          ls -l /dev/kvm
+          stat -fc %T /sys/fs/cgroup
+          cat /sys/fs/cgroup/cgroup.controllers
+          nproc
+          free -m
+
+      # Nothing is installed on the owner's machine. emberpool setup and check
+      # name any other missing tool with its package; make is checked here.
+      - name: make present
+        run: |
+          command -v make || { echo "::error::missing host tool: make (package make)"; exit 1; }
+
+      - name: Sync the private venv
+        run: uv sync --locked
+
+      # This job never edits the firewall. On a host with Docker Engine, check
+      # fails with emberpool's own message naming the DOCKER-USER rules to add.
+      - name: emberpool setup and check
+        run: |
+          sudo env PATH="$PATH" UV_PROJECT_ENVIRONMENT="$UV_PROJECT_ENVIRONMENT" PYTHONDONTWRITEBYTECODE=1 \
+            uv run --no-sync python -m emberpool.cli setup --dir "$EP_DIR"
+          sudo env PATH="$PATH" UV_PROJECT_ENVIRONMENT="$UV_PROJECT_ENVIRONMENT" PYTHONDONTWRITEBYTECODE=1 \
+            uv run --no-sync python -m emberpool.cli check --dir "$EP_DIR" --prefix "$EMBERPOOL_TEST_PREFIX"
+
+      - name: Full test suite as root
+        run: >
+          sudo env PATH="$PATH" UV_PROJECT_ENVIRONMENT="$UV_PROJECT_ENVIRONMENT"
+          PYTHONDONTWRITEBYTECODE=1
+          EMBERPOOL_TEST_PREFIX="$EMBERPOOL_TEST_PREFIX"
+          EMBERPOOL_FC_DIR="$EP_DIR"
+          EMBERPOOL_TEST_ROOTFS="$EP_DIR/rootfs.ext4"
+          uv run --no-sync pytest -p no:cacheprovider -v -rs
+
+      - name: Leftovers
+        if: always()
+        run: make leftovers
+
+      - name: emberpool teardown
+        if: always()
+        run: |
+          sudo env PATH="$PATH" UV_PROJECT_ENVIRONMENT="$UV_PROJECT_ENVIRONMENT" PYTHONDONTWRITEBYTECODE=1 \
+            uv run --no-sync python -m emberpool.cli teardown --dir "$EP_DIR" --prefix "$EMBERPOOL_TEST_PREFIX"
+
+      - name: Remove the private venv
+        if: always()
+        run: rm -rf "$UV_PROJECT_ENVIRONMENT"

@@ -44,6 +44,30 @@ jobs:
       - name: Shell scripts parse
         run: bash -n scripts/build-rootfs.sh
 
+  workflow-lint:
+    # actionlint on every workflow, with shellcheck for `run:` scripts (the
+    # runner image has shellcheck). The release tarball is pinned by version
+    # and by the SHA256 from that release's checksums file.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          tgz="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$tgz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$tgz" -C "$RUNNER_TEMP/actionlint" actionlint
+      - name: actionlint
+        run: '"$RUNNER_TEMP/actionlint/actionlint" -color'
+
   install-check:
     # Job C: emberpool needs Linux with KVM. On macOS and Windows the wheel must
     # still install, and SandboxPool and `emberpool check` must stop with the

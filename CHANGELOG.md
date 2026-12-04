@@ -6,11 +6,18 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
-## Unreleased
+## 0.1.2 (2026-12-04)
+
+WSL2 support, untested on a real Windows machine so far. No API changes.
 
 ### Added
 
 - Under WSL, `emberpool check` names WSL-specific causes and their fixes: WSL1, nested virtualization off (no `/dev/kvm`), cgroup v2 not unified or missing controllers, kernel options missing from `/proc/config.gz`, and setup files on a Windows drive. Without `/dev/kvm` on WSL2, the platform check names `nestedVirtualization=true` in `.wslconfig`.
+- CI: a manual-only `wsl-tests.yml` workflow runs the full test suite on a self-hosted runner inside WSL2 (setup in `docs/ci-wsl-runner.md`), and a workflow-lint job runs a pinned actionlint on every push and pull request.
+
+### Fixed
+
+- The README's demo GIF and links used relative paths, which PyPI cannot resolve; the GIF showed as a broken image on the PyPI page.
 
 ## 0.1.1 (2026-12-04)
 
