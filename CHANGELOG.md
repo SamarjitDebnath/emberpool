@@ -6,6 +6,24 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
+## 0.1.0 (2026-12-04)
+
+The first release without a pre-release tag, so `pip install emberpool` now installs it without `--pre`. The project is still pre-alpha: it runs end to end on an aarch64 development host under nested virtualization and has not been run on bare metal. Patch releases in 0.1.x will not break the API.
+
+### Fixed
+
+- On Windows, `SandboxPool()` crashed with `ModuleNotFoundError: fcntl` before reaching the platform check. It now raises `IsolationError` saying emberpool needs Linux with KVM, as on macOS.
+
+### Added
+
+- CI runs the unit tests on x86_64 as well as aarch64, and checks on macOS and Windows that the wheel installs and fails with the "needs Linux" message.
+- A benchmark harness in the repository (`make bench`), not part of the package. It records the host's specs with every result and labels results from a virtualized host "not a benchmark".
+- `examples/demo.py`, the script behind the demo recording.
+
+### Documentation
+
+- The README and API doc install from PyPI. The README notes that a web server must run a single worker, since each forked worker would start its own pool.
+
 ## 0.1.0a1 (2026-11-30)
 
 The first pre-release. It runs end to end on an aarch64 development host under nested virtualization; it has not been run on bare metal.
