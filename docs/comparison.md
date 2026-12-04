@@ -26,7 +26,7 @@ This compares emberpool with three other sandboxes for AI agent code, on the poi
 
 - **Platforms.** microsandbox runs on macOS and Windows; CubeSandbox and E2B run on x86_64. emberpool runs on Linux only, verified on aarch64 and x86_64 under nested virtualization; on Windows it needs WSL2, which is untested.
 - **Scale and operations.** CubeSandbox and E2B scale to clusters and offer managed or one-command deployments; emberpool is one pool on one host.
-- **Maturity.** emberpool is pre-alpha; E2B runs as a hosted service.
+- **Maturity.** emberpool is alpha; E2B runs as a hosted service.
 - **Richer egress rules.** CubeSandbox filters by path and method, and E2B can inject headers and secrets through its proxy.
 
 ## Sources

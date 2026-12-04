@@ -208,7 +208,7 @@ Firecracker API sockets are created as `/tmp/fc-*.sock`. Remove any left behind 
 
 ## Production checklist
 
-emberpool is pre-alpha. It has run end to end only under nested virtualization (an aarch64 development VM and an x86_64 GitHub-hosted runner), never on bare metal. Work through this list on the production machine before sending it real traffic, and treat any item you cannot tick as a blocker.
+emberpool is alpha. It has run end to end only under nested virtualization (an aarch64 development VM and an x86_64 GitHub-hosted runner), never on bare metal. Work through this list on the production machine before sending it real traffic, and treat any item you cannot tick as a blocker.
 
 ### 1. Host
 

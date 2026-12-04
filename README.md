@@ -23,7 +23,7 @@ async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") 
         print(event)
 ```
 
-> **Status: pre-alpha (0.1.0).** v0.1 is implemented and runs end to end on an aarch64 development host under nested virtualization. It has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
+> **Status: alpha (0.1.1).** v0.1 is implemented, and the full test suite passes on aarch64 and x86_64 under nested virtualization. Expect bugs: it has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
 
 ## Why
 
