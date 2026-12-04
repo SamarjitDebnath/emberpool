@@ -346,6 +346,43 @@ async with SandboxPool(size=2, settings=settings) as pool:
     ...
 ```
 
+## Policy files
+
+A policy file holds a deployment's network allowlist, pool shape, guest limits, file transfer and service limits in one TOML file, so changes to them are reviewed in a pull request like code. A full example is in [examples/policy.toml](examples/policy.toml).
+
+```python
+from emberpool import Policy, SandboxPool, Settings
+
+policy = Policy.load("/etc/emberpool/policy.toml")
+async with SandboxPool(**policy.pool_kwargs(), settings=policy.settings(Settings())) as pool:
+    ...
+```
+
+- `Policy.load(path)` reads and parses a file. The file must be a regular file (a symlink is refused), owned by root or the current user, not writable by group or others, and at most 64 KiB: the same checks as the config file `emberpool setup` writes.
+- `Policy.parse(text)` parses TOML text.
+- `policy.pool_kwargs()` returns the `SandboxPool` keyword arguments: `network`, either `size` or the elastic arguments the file sets, `files` (a `FilePolicy`, or `None`) and `template_max_age`.
+- `policy.settings(base=None)` returns `base` (or an empty `Settings`) with `vcpus` and `memory_mib` replaced where the file sets them. The file wins over `base`; every other field is left as it was.
+- `policy.service_limits()` returns a dict of plain values for a service in front of the pool: `default_timeout` and `max_timeout` (seconds) and `max_code_bytes`.
+
+Parsing is strict. An unknown table or key, a value of the wrong type (`true` is never a number, and `2.0` is not an integer), or a value out of range raises `ValueError` naming the key and its line, and nothing is created.
+
+| Key | Meaning | Range | When absent |
+|---|---|---|---|
+| `schema` | Schema version | `1` | required |
+| `network.allow` | Domain names code may reach; validated and lowercased as for `network="allow:..."`, duplicates dropped | list of names | deny |
+| `pool.size` | Fixed pool size | 1 to 128 | one of `size` and `max_size` is required |
+| `pool.max_size`, `min_size`, `low_water`, `refill_concurrency`, `idle_ttl` | Elastic pool, as for [`SandboxPool`](#sandboxpool); not combined with `size` | as for `SandboxPool` | `SandboxPool` defaults |
+| `pool.template_max_age` | Seconds before the template is replaced | > 0, at most one year | never |
+| `limits.vcpus` | Guest vCPUs | 1 to 32 | from `Settings` |
+| `limits.memory_mib` | Guest memory in MiB | 128 to 65536 | from `Settings` |
+| `files.inbound`, `files.outbound` | File transfer directions, as for [`FilePolicy`](#filepolicy) | bool | `false` |
+| `files.max_in_bytes`, `max_out_bytes`, `max_files` | Transfer limits | as for `FilePolicy` | `FilePolicy` defaults |
+| `service.default_timeout` | Run timeout when the caller gives none, in seconds | > 0, at most `max_timeout` | 30, or `max_timeout` if lower |
+| `service.max_timeout` | Largest run timeout a caller may ask for, in seconds | > 0, at most 86400 | 300 |
+| `service.max_code_bytes` | Largest code a caller may send | 1 to 1 MiB | 1 MiB |
+
+Without a `[files]` table, file transfer is off. With one, a key it leaves out takes the `FilePolicy` default, so `[files]` with only `inbound = true` allows inputs up to 8 MiB. `idle_ttl` cannot be set to "never" in a policy file; pass `idle_ttl=None` to `SandboxPool` for that.
+
 ## `Result`
 
 | Field | Meaning | Trust |

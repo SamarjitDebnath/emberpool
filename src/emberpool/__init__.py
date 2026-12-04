@@ -7,6 +7,7 @@ from emberpool._types import FilePolicy, FileRecord, IsolationError, PoolExhaust
 from emberpool._settings import Settings
 from emberpool.pool import Sandbox, SandboxPool
 from emberpool.trace_export import VerifyResult, export_jsonl, verify_jsonl
+from emberpool.policy import Policy
 
 __all__ = [
     "SandboxPool",
@@ -21,4 +22,5 @@ __all__ = [
     "export_jsonl",
     "verify_jsonl",
     "VerifyResult",
+    "Policy",
 ]
