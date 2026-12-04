@@ -79,6 +79,33 @@ Duration of `FirecrackerEngine.build_template`: copying the root filesystem, sta
 
 Leaves out: the VMGenID probe and the network setup of a pool start.
 
+### Idle memory
+
+What an idle VM costs the host. Measured twice per pool size, each time with the pool idle and `size` VMs waiting: right after pool startup, before any run, and again after the throughput phase, once every run's replacement has been restored. The harness waits one second before each measurement so the last restored VM reaches the idle queue.
+
+- **Idle memory per VM (PSS).** The `Pss` line of `/proc/<pid>/smaps_rollup` for each Firecracker process of the pool, reported as p50 and max per VM and as a sum over the pool. The results file also keeps `Rss`, `Pss_Anon` and `Pss_File` per VM.
+- **Host memory used per VM.** Host `MemAvailable` from `/proc/meminfo` just before the pool starts, minus `MemAvailable` at the idle measurement, divided by the number of running VMs.
+
+The pids come from host facts only: the harness wraps `FirecrackerEngine.restore`, `kill` and `cleanup` as it does for timing (D1), takes the pid from the `VMHandle` each restore returns, and drops it when the VM is killed or cleaned up. Before and after reading `smaps_rollup`, it checks that `/proc/<pid>/cmdline` is still a Firecracker started with `--id <vm_id>`, so a reused pid is never counted. Nothing comes from the guest. Every read is capped in size; a file that is larger than the cap, missing its line, or truncated gives no sample, and a process that exits between listing and reading is counted as gone (the memory table shows `measured of listed`).
+
+#### What PSS and MemAvailable measure
+
+RSS counts every page a process has mapped, so pages shared between processes are counted once in each. PSS (proportional set size) divides each shared page among the processes that map it: a page mapped by four VMs adds a quarter of its size to each. The PSS values of all processes on a host add up to the memory they actually use.
+
+`MemAvailable` is the kernel's estimate of how much memory could be given to new work without swapping, counting free memory plus page cache and other memory it can reclaim. Its drop while the pool is idle is a host-wide view of what the pool holds, including memory that belongs to no Firecracker process.
+
+#### Why PSS is smaller than the guest size
+
+Each guest has 512 MiB, but a restore does not copy the snapshot's memory. Firecracker maps the template's memory file privately (copy-on-write), so every clone starts out reading the same pages of that file through the host page cache. A clone gets its own copy of a page only when its guest writes to it. Pages the guest never touches after restore are not mapped at all. An idle clone's PSS is therefore its own written pages (`Pss_Anon`) plus its share of the file pages it has read (`Pss_File`), plus Firecracker's own memory, and is expected to be far below the guest size. The more clones share the file, the smaller each one's share.
+
+#### What these numbers leave out
+
+- **Page cache.** The snapshot memory file's pages in the page cache belong to no process. PSS counts only a mapping process's share of them, and `MemAvailable` counts clean page cache as available. Under memory pressure the kernel can drop those pages and the clones then read them from disk again, which costs time, not memory; this harness does not measure that.
+- **Memory a guest touches during a run.** Both measurements are of idle VMs. A run writes to guest memory (a fresh `python3`, the code's own data), each written page becomes the clone's own, and the VM is destroyed right after. The peak of a VM in use is not measured.
+- **KSM.** If kernel same-page merging is enabled on the host, it can merge identical private pages between clones over time, which lowers both numbers. The harness neither enables nor reports it.
+- **Noise in `MemAvailable`.** It is host-wide: anything else that allocates or frees memory during the run, including the harness itself, the host resolver and other processes, moves it. The per-VM value can even be negative. PSS per process is the more precise of the two.
+- The jailer, network namespaces, nftables state and kernel memory per VM, beyond what shows in `MemAvailable`.
+
 ## Recorded with every result
 
 The results file holds the raw samples, not only summaries, and this host description:
@@ -90,9 +117,11 @@ The results file holds the raw samples, not only summaries, and this host descri
 - `systemd-detect-virt` output, the `hypervisor` CPU flag and the resulting `virtualized` value.
 - The scenario, pool settings (vCPUs, memory), run timeout and network policy.
 
+The results file's `schema` is `emberpool-bench/2` since idle memory was added (a `memory` object per size). `bench.report` still reads `emberpool-bench/1` files and shows `n/a` in the memory columns.
+
 ## What the numbers do not tell you
 
-- Behaviour under memory pressure, with many pools on one host, or with pool sizes other than those measured.
+- Behaviour under memory pressure, with many pools on one host, or with pool sizes other than those measured. Idle memory per VM in particular depends on how many clones share the snapshot's pages.
 - The cost of network policy with allowlisted names, DNS lookups or real egress.
 - Runs that print a lot of output, run long or start many processes.
 - Variance between hosts of the same type: one run is one sample of one machine.
