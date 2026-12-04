@@ -145,10 +145,32 @@
   .card h3 { margin: 16px 0 8px; font-size: 18px; letter-spacing: -.01em; }
   .card p { margin: 0; color: var(--muted); font-size: 15px; }
 
+  /* Icons. */
+  .i { width: 22px; height: 22px; flex: none; }
+  .ib { display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 13px; color: var(--ember);
+        background: linear-gradient(145deg, rgba(255, 122, 61, .18), rgba(255, 181, 71, .05)); border: 1px solid rgba(255, 122, 61, .28);
+        box-shadow: 0 8px 24px -12px rgba(255, 122, 61, .55), inset 0 1px 0 rgba(255, 255, 255, .06); }
+  .ib.g { color: var(--green); background: linear-gradient(145deg, rgba(74, 222, 128, .16), rgba(74, 222, 128, .03)); border-color: rgba(74, 222, 128, .28); box-shadow: 0 8px 24px -12px rgba(74, 222, 128, .5), inset 0 1px 0 rgba(255,255,255,.06); }
+  .ib.r { color: var(--red); background: linear-gradient(145deg, rgba(248, 113, 113, .16), rgba(248, 113, 113, .03)); border-color: rgba(248, 113, 113, .28); box-shadow: 0 8px 24px -12px rgba(248, 113, 113, .5), inset 0 1px 0 rgba(255,255,255,.06); }
+  .ib.c { color: var(--cyan); background: linear-gradient(145deg, rgba(103, 232, 249, .14), rgba(103, 232, 249, .03)); border-color: rgba(103, 232, 249, .26); box-shadow: 0 8px 24px -12px rgba(103, 232, 249, .45), inset 0 1px 0 rgba(255,255,255,.06); }
+  .card .ib + h3 { margin-top: 18px; }
+  .card { overflow: hidden; }
+  .card::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .5s var(--ease);
+                 background: radial-gradient(420px 160px at 20% 0%, rgba(255, 122, 61, .12), transparent 70%); }
+  .card:hover::after { opacity: 1; }
+  .head { display: flex; align-items: center; gap: 14px; }
+  .head h3 { margin: 0; font-size: 18px; }
+  .figure .di { color: var(--muted); }
+  .figure .di.e { color: var(--ember); } .figure .di.g { color: var(--green); } .figure .di.r { color: var(--red); }
+
   /* Steps. */
   .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
-  .steps li { display: grid; grid-template-columns: 56px 1fr; gap: 16px; align-items: start; padding: 18px 20px; border-radius: 14px; background: var(--glass); border: 1px solid var(--line); }
+  .steps li { display: grid; grid-template-columns: 62px 1fr; gap: 16px; align-items: start; padding: 18px 20px; border-radius: 14px; background: var(--glass); border: 1px solid var(--line); }
   .steps .num { font: 600 22px var(--mono); color: var(--ember); }
+  .steps .ib { width: 42px; height: 42px; border-radius: 12px; }
+  .steps .ib small { position: absolute; }
+  .steps li > div:first-child { position: relative; }
+  .steps .n { position: absolute; left: 30px; top: -6px; font: 600 11px var(--mono); color: var(--fg); background: #1b1c21; border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px; }
   .steps strong { display: block; margin-bottom: 2px; }
   .steps span { color: var(--muted); font-size: 15px; }
   .note { margin-top: 18px; padding: 16px 18px; border-radius: 14px; border: 1px dashed rgba(255, 255, 255, .14); color: var(--muted); font-size: 15px; }
@@ -170,6 +192,8 @@
 
   /* Development measurements. */
   .warn { margin: 0 0 20px; padding: 16px 18px; border-radius: 14px; border: 1px solid rgba(255, 181, 71, .35); background: rgba(255, 181, 71, .07); color: var(--fg); font-size: 15px; }
+  .warn { display: flex; gap: 14px; align-items: flex-start; }
+  .warn .i { color: var(--amber); width: 24px; height: 24px; margin-top: 1px; }
   .warn strong { color: var(--amber); }
   .numbers td { font-variant-numeric: tabular-nums; }
   .numbers td small { display: block; color: var(--dim); font: 12.5px var(--mono); }
@@ -199,13 +223,19 @@
   .fit li { position: relative; padding: 7px 0 7px 26px; color: var(--muted); font-size: 15px; border-top: 1px solid var(--line); }
   .fit li:first-child { border-top: 0; }
   .fit li strong { color: var(--fg); font-weight: 600; }
-  .fit .yes li::before { content: "✓"; position: absolute; left: 2px; color: var(--green); font-weight: 700; }
-  .fit .no li::before { content: "✕"; position: absolute; left: 2px; color: var(--red); font-weight: 700; }
+  .fit li { padding-left: 30px; }
+  .fit li::before { content: ""; position: absolute; left: 0; top: 10px; width: 18px; height: 18px; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+  .fit .yes li::before { background: var(--green); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m8 12.2 2.8 2.8 5.2-5.6'/%3E%3C/svg%3E"); }
+  .fit .no li::before { background: var(--red); --m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='m9 9 6 6M15 9l-6 6'/%3E%3C/svg%3E"); }
+  .fit .head { margin-bottom: 8px; }
+  .fit .card { color: var(--fg); }
 
   /* Code recipes. */
   .recipes { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
   .recipes .term { margin: 0; max-width: none; }
-  .recipes h3 { margin: 0 0 6px; font-size: 16px; }
+  .recipes h3 { margin: 0 0 6px; font-size: 16px; display: flex; align-items: center; gap: 10px; }
+  .recipes h3 .ib { width: 34px; height: 34px; border-radius: 10px; }
+  .recipes h3 .i { width: 18px; height: 18px; }
   .recipes p { margin: 0 0 12px; color: var(--muted); font-size: 14.5px; }
 
   /* Requirements as a check run. */
@@ -244,6 +274,30 @@
 </style>
 </head>
 <body>
+<!-- Icons: drawn for this page, 24x24 line style. -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M20 9h2.5M20 15h2.5M1.5 9H4M1.5 15H4"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 2.5 7.5 12 12.5l9.5-5z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16.5 9.5 5 9.5-5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.8 8-10V5.2L12 2 4 5.2V12c0 6.2 8 10 8 10z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c2.6 2.6 3.9 5.8 3.9 9.5s-1.3 6.9-3.9 9.5c-2.6-2.6-3.9-5.8-3.9-9.5S9.4 5.1 12 2.5z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/><path d="m9 15 3 3 3-3M12 11v7"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="19" height="7.5" rx="2"/><rect x="2.5" y="13.5" width="19" height="7.5" rx="2"/><path d="M6.5 6.75h.01M6.5 17.25h.01M10 6.75h7M10 17.25h7"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="17" rx="2.5"/><path d="m6.5 9 3.5 3-3.5 3M12.5 15.5h5"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16.2V7.8a1.8 1.8 0 0 0-.9-1.6l-7.2-4.1a1.8 1.8 0 0 0-1.8 0L3.9 6.2A1.8 1.8 0 0 0 3 7.8v8.4a1.8 1.8 0 0 0 .9 1.6l7.2 4.1a1.8 1.8 0 0 0 1.8 0l7.2-4.1a1.8 1.8 0 0 0 .9-1.6z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 13.5h7L10 22l9-11.5h-7z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 14.5h10L18 6M10 10.5v6M14 10.5v6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10.5" rx="2.2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11M12 15v2.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m8 12.2 2.8 2.8 5.2-5.6"/></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3.5l2.5-7 4.5 14 2.5-7H21"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2.5 2.5 0 0 1 2.5-2.5H20v17H6.5A2.5 2.5 0 0 0 4 22"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 22V3.5M4.5 4h12l-2 4 2 4h-12"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4M18 3v6M6 21v-4"/><circle cx="6" cy="3" r=".01"/></symbol>
+</svg>
 <div class="bg" aria-hidden="true"><div class="glow a"></div><div class="glow b"></div></div>
 
 <nav>
@@ -308,9 +362,9 @@
     <h2>Isolation you can verify, not just trust.</h2>
     <p class="sub">Agents run code they wrote a moment ago, and sometimes code someone tricked them into writing.</p>
     <div class="grid">
-      <div class="card"><span class="ico">kvm</span><h3>A real VM boundary</h3><p>Each run gets its own Firecracker microVM under KVM with its own kernel, launched through the jailer. Code never shares the host kernel.</p></div>
-      <div class="card"><span class="ico">snapshot</span><h3>Fast from snapshots</h3><p>One template VM is booted with the agent running and snapshotted. Sandboxes are restored from it and kept warm; each run gets a fresh python3.</p></div>
-      <div class="card"><span class="ico">nftables</span><h3>Evidence, not self-reporting</h3><p>DNS and connection decisions are made and logged on the host. The sandbox can't hide a lookup or a connection.</p></div>
+      <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-cpu"/></svg></span><h3>A real VM boundary</h3><p>Each run gets its own Firecracker microVM under KVM with its own kernel, launched through the jailer. Code never shares the host kernel.</p></div>
+      <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-zap"/></svg></span><h3>Fast from snapshots</h3><p>One template VM is booted with the agent running and snapshotted. Sandboxes are restored from it and kept warm; each run gets a fresh python3.</p></div>
+      <div class="card"><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></span><h3>Evidence, not self-reporting</h3><p>DNS and connection decisions are made and logged on the host. The sandbox can't hide a lookup or a connection.</p></div>
     </div>
   </section>
 
@@ -319,7 +373,7 @@
     <h2>Use it when the code is untrusted and the evidence matters.</h2>
     <p class="sub">emberpool is a library for one Linux host. It trades a little latency per run for a real VM boundary and a record of every network attempt.</p>
     <div class="fit">
-      <div class="card yes"><span class="ico">good fit</span>
+      <div class="card yes"><div class="head"><span class="ib g"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></span><h3>A good fit</h3></div>
         <ul>
           <li><strong>An agent's code-execution tool.</strong> Each tool call gets a fresh VM, then it's destroyed.</li>
           <li><strong>You need to know what the code tried.</strong> Every DNS query and connection verdict is recorded by the host.</li>
@@ -328,7 +382,7 @@
           <li><strong>Self-hosted.</strong> Your Linux host with KVM, no cloud service in the path.</li>
         </ul>
       </div>
-      <div class="card no"><span class="ico">not a fit</span>
+      <div class="card no"><div class="head"><span class="ib r"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg></span><h3>Not a fit</h3></div>
         <ul>
           <li><strong>Long-lived or interactive sandboxes.</strong> One VM serves exactly one run.</li>
           <li><strong>No root, or no KVM.</strong> v0.1 and 0.2 run as root on Linux with <code>/dev/kvm</code>.</li>
@@ -344,10 +398,10 @@
     <div class="tag">how it works</div>
     <h2>Boot once. Restore many. Destroy every time.</h2>
     <ol class="steps">
-      <li><div class="num">01</div><div><strong>Build once</strong><span>Boot a template VM, wait for the in-guest agent, snapshot memory and state.</span></div></li>
-      <li><div class="num">02</div><div><strong>Restore many</strong><span>Each sandbox gets a fresh jail, a copy of the template's scratch drive and its own network namespace.</span></div></li>
-      <li><div class="num">03</div><div><strong>Run</strong><span>Code goes in over vsock; a replacement VM is restored in the background.</span></div></li>
-      <li><div class="num">04</div><div><strong>Tear down</strong><span>The VM is killed, its namespace deleted, and the host's trace comes back with the result.</span></div></li>
+      <li><div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-layers"/></svg></span><span class="n">01</span></div><div><strong>Build once</strong><span>Boot a template VM, wait for the in-guest agent, snapshot memory and state.</span></div></li>
+      <li><div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-zap"/></svg></span><span class="n">02</span></div><div><strong>Restore many</strong><span>Each sandbox gets a fresh jail, a copy of the template's scratch drive and its own network namespace.</span></div></li>
+      <li><div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span><span class="n">03</span></div><div><strong>Run</strong><span>Code goes in over vsock; a replacement VM is restored in the background.</span></div></li>
+      <li><div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></span><span class="n">04</span></div><div><strong>Tear down</strong><span>The VM is killed, its namespace deleted, and the host's trace comes back with the result.</span></div></li>
     </ol>
     <div class="note">Networking is deny by default. Allowlist domain names with <code>network="allow:pypi.org"</code> and emberpool's own resolver answers only those, while nftables on the host admits connections only to the addresses it returned.</div>
 
@@ -358,31 +412,31 @@
         <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#9a958d"/></marker>
           <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4ade80"/></marker>
           <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#f87171"/></marker></defs>
-        <rect class="bx" x="20" y="30" width="170" height="70" rx="12"/>
-        <text class="t" x="40" y="60">Your agent or app</text>
+        <rect class="bx" x="20" y="30" width="200" height="70" rx="12"/>
+        <use href="#i-terminal" x="40" y="47" width="16" height="16" class="di "/><text class="t" x="62" y="60">Your agent or app</text>
         <text class="m" x="40" y="82">await pool.run(code)</text>
         <rect class="bx host" x="250" y="20" width="590" height="160" rx="14"/>
-        <text class="t" x="270" y="46">Host (Linux, root, KVM)</text>
+        <use href="#i-server" x="270" y="33" width="16" height="16" class="di g"/><text class="t" x="292" y="46">Host (Linux, root, KVM)</text>
         <rect class="bx hot" x="270" y="62" width="160" height="96" rx="10"/>
-        <text class="t" x="285" y="88">SandboxPool</text>
+        <use href="#i-layers" x="285" y="75" width="16" height="16" class="di e"/><text class="t" x="307" y="88">SandboxPool</text>
         <text class="m" x="285" y="108">warm VMs, ledger</text>
         <text class="m" x="285" y="126">limits, timeout kill</text>
         <text class="m" x="285" y="144">reads outputs</text>
         <rect class="bx" x="450" y="62" width="170" height="96" rx="10"/>
-        <text class="t" x="465" y="88">Resolver</text>
+        <use href="#i-globe" x="465" y="75" width="16" height="16" class="di "/><text class="t" x="487" y="88">Resolver</text>
         <text class="m" x="465" y="108">answers allowlisted</text>
         <text class="m" x="465" y="126">names only</text>
         <text class="m" x="465" y="144">logs every query</text>
         <rect class="bx" x="640" y="62" width="180" height="96" rx="10"/>
-        <text class="t" x="655" y="88">nftables</text>
+        <use href="#i-shield" x="655" y="75" width="16" height="16" class="di g"/><text class="t" x="677" y="88">nftables</text>
         <text class="m" x="655" y="108">per-VM allow set</text>
         <text class="m" x="655" y="126">from resolver answers</text>
         <text class="m" x="655" y="144">logs every verdict</text>
-        <path class="edge" d="M190 65 H262" marker-end="url(#ah)"/>
+        <path class="edge" d="M220 65 H262" marker-end="url(#ah)"/>
         <path class="wall" d="M20 206 H840"/>
         <text class="w" x="24" y="224">trust boundary: everything below is hostile</text>
         <rect class="bx guest" x="250" y="240" width="370" height="120" rx="14"/>
-        <text class="t" x="270" y="266">Firecracker microVM (jailed)</text>
+        <use href="#i-box" x="270" y="253" width="16" height="16" class="di r"/><text class="t" x="292" y="266">Firecracker microVM (jailed)</text>
         <text class="m" x="270" y="288">own kernel, 1 vCPU, 512 MiB, 1 GiB disk</text>
         <text class="m" x="270" y="308">own network namespace, default deny</text>
         <text class="m" x="270" y="328">agent on vsock, fresh python3 per run</text>
@@ -394,11 +448,11 @@
         <path class="edge ok" d="M600 240 C640 210 690 200 712 166" marker-end="url(#ahg)"/>
         <text class="m ok" x="660" y="226">allowed</text>
         <rect class="bx" x="650" y="270" width="190" height="56" rx="10"/>
-        <text class="t" x="668" y="295">Internet</text>
+        <use href="#i-globe" x="668" y="282" width="16" height="16" class="di "/><text class="t" x="690" y="295">Internet</text>
         <text class="m" x="668" y="314">only allowlisted names</text>
         <path class="edge ok" d="M760 158 V262" marker-end="url(#ahg)"/>
-        <path class="edge" d="M262 125 C220 125 200 110 190 98" marker-end="url(#ah)"/>
-        <text class="m" x="120" y="140">Result + host trace</text>
+        <path class="edge" d="M262 125 C240 125 228 112 222 102" marker-end="url(#ah)"/>
+        <text class="m" x="100" y="140">Result + host trace</text>
       </svg>
       <figcaption>Everything the guest can't be trusted to report is enforced and observed on the host: egress, the network trace, the timeout, and which files leave.</figcaption>
     </figure>
@@ -409,25 +463,25 @@
         <desc id="d2d">At pool start a template VM is booted once and snapshotted, or loaded from a saved template after its checks pass. Warm VMs are restored from it. Each run checks out a warm VM, runs once, and is destroyed while a replacement is restored. An elastic pool grows to max_size under load and shrinks to min_size when idle.</desc>
         <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#9a958d"/></marker></defs>
         <rect class="bx hot" x="10" y="40" width="180" height="86" rx="12"/>
-        <text class="t" x="26" y="66">Template</text>
+        <use href="#i-layers" x="26" y="53" width="16" height="16" class="di e"/><text class="t" x="48" y="66">Template</text>
         <text class="m" x="26" y="86">boot once + snapshot,</text>
-        <text class="m" x="26" y="104">or saved + hash-checked</text>
+        <text class="m" x="26" y="104">or saved and checked</text>
         <text class="m" x="26" y="120">rotated by age</text>
         <path class="edge" d="M190 83 H222" marker-end="url(#ah2)"/>
         <rect class="bx" x="230" y="40" width="180" height="86" rx="12"/>
-        <text class="t" x="246" y="66">Warm pool</text>
+        <use href="#i-zap" x="246" y="53" width="16" height="16" class="di "/><text class="t" x="268" y="66">Warm pool</text>
         <text class="m" x="246" y="86">restored clones, idle</text>
         <text class="m" x="246" y="104">min_size .. max_size</text>
         <text class="m" x="246" y="120">shrinks when idle</text>
         <path class="edge" d="M410 83 H442" marker-end="url(#ah2)"/>
         <rect class="bx guest" x="450" y="40" width="180" height="86" rx="12"/>
-        <text class="t" x="466" y="66">One run</text>
+        <use href="#i-play" x="466" y="53" width="16" height="16" class="di r"/><text class="t" x="488" y="66">One run</text>
         <text class="m" x="466" y="86">clock set from host</text>
         <text class="m" x="466" y="104">files in, code runs</text>
         <text class="m" x="466" y="120">host kills at timeout</text>
         <path class="edge" d="M630 83 H662" marker-end="url(#ah2)"/>
         <rect class="bx host" x="670" y="40" width="180" height="86" rx="12"/>
-        <text class="t" x="686" y="66">Destroyed</text>
+        <use href="#i-trash" x="686" y="53" width="16" height="16" class="di g"/><text class="t" x="708" y="66">Destroyed</text>
         <text class="m" x="686" y="86">outputs read, trace</text>
         <text class="m" x="686" y="104">done; namespace and</text>
         <text class="m" x="686" y="120">jail removed</text>
@@ -443,14 +497,14 @@
     <h2>Four patterns cover most uses.</h2>
     <p class="sub">All of these are the real 0.2 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
     <div class="recipes">
-      <div><h3>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
+      <div><h3><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span>run.py</span></div>
 <pre><code><span class="k">async with</span> SandboxPool(size=<span class="n">4</span>) <span class="k">as</span> pool:
     r = <span class="k">await</span> pool.run(<span class="s">"print(2 + 2)"</span>, timeout=<span class="n">30</span>)
     <span class="k">if</span> r.error:          <span class="c"># host-recorded</span>
         ...
     print(r.stdout)       <span class="c"># untrusted</span></code></pre></div></div>
-      <div><h3>Allow a domain and audit it</h3><p>Name domains, not IPs. The trace lists every lookup and connection.</p>
+      <div><h3><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span>Allow a domain and audit it</h3><p>Name domains, not IPs. The trace lists every lookup and connection.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span>network.py</span></div>
 <pre><code>pool = SandboxPool(size=<span class="n">2</span>, network=<span class="s">"allow:pypi.org"</span>)
 <span class="k">async with</span> pool:
@@ -458,7 +512,7 @@
     <span class="k">for</span> event <span class="k">in</span> r.trace:   <span class="c"># dns and conn events</span>
         print(event)
     <span class="k">assert</span> r.trace.complete</code></pre></div></div>
-      <div><h3>Files in and out</h3><p>Off unless the pool has a <code>FilePolicy</code>. The host decides every byte that moves.</p>
+      <div><h3><span class="ib g"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg></span>Files in and out</h3><p>Off unless the pool has a <code>FilePolicy</code>. The host decides every byte that moves.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span>files.py</span></div>
 <pre><code>policy = FilePolicy(inbound=<span class="k">True</span>, outbound=<span class="k">True</span>)
 <span class="k">async with</span> SandboxPool(size=<span class="n">2</span>, files=policy) <span class="k">as</span> pool:
@@ -469,7 +523,7 @@
     )
     png = r.outputs.get(<span class="s">"chart.png"</span>)  <span class="c"># untrusted</span>
     print(r.files_out, r.outputs_refused)</code></pre></div></div>
-      <div><h3>Behind a web service</h3><p>Elastic for bursts, back to <code>min_size</code> when idle. Run <strong>one</strong> server worker: each worker would start its own pool.</p>
+      <div><h3><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></span>Behind a web service</h3><p>Elastic for bursts, back to <code>min_size</code> when idle. Run <strong>one</strong> server worker: each worker would start its own pool.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span>service.py</span></div>
 <pre><code>pool = SandboxPool(
     max_size=<span class="n">16</span>, min_size=<span class="n">2</span>, idle_ttl=<span class="n">300</span>,
@@ -489,7 +543,7 @@ print(pool.stats())</code></pre></div></div>
         <defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#4ade80"/></marker>
           <marker id="ah3r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#f87171"/></marker></defs>
         <rect class="bx host" x="20" y="30" width="250" height="170" rx="14"/>
-        <text class="t" x="40" y="56">Host, with FilePolicy</text>
+        <use href="#i-lock" x="40" y="43" width="16" height="16" class="di g"/><text class="t" x="62" y="56">Host, with FilePolicy</text>
         <text class="m" x="40" y="80">files={"data.csv": b"..."}</text>
         <text class="m" x="40" y="100">outputs=["chart.png"]</text>
         <text class="m" x="40" y="140">Result.files_in / files_out</text>
@@ -498,7 +552,7 @@ print(pool.stats())</code></pre></div></div>
         <path class="wall" d="M330 20 V210"/>
         <text class="w" x="338" y="36">trust boundary</text>
         <rect class="bx guest" x="580" y="30" width="260" height="170" rx="14"/>
-        <text class="t" x="600" y="56">MicroVM, one run</text>
+        <use href="#i-box" x="600" y="43" width="16" height="16" class="di r"/><text class="t" x="622" y="56">MicroVM, one run</text>
         <text class="m" x="600" y="84">in/data.csv   read-only</text>
         <text class="m" x="600" y="104">code runs</text>
         <text class="m" x="600" y="124">out/chart.png written</text>
@@ -537,7 +591,7 @@ print(pool.stats())</code></pre></div></div>
   <section id="numbers" class="reveal">
     <div class="tag">development measurements</div>
     <h2>Measured in VMs, not on bare metal.</h2>
-    <p class="warn"><strong>Not a benchmark.</strong> Both hosts below are virtual machines running Firecracker under nested virtualization, which inflates timings; the project's docs estimate 2 to 3x. These numbers show the harness works and where the time goes. They say nothing about bare-metal speed, and they are not for comparison with other tools. Bare-metal numbers come later.</p>
+    <p class="warn"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span><strong>Not a benchmark.</strong> Both hosts below are virtual machines running Firecracker under nested virtualization, which inflates timings; the project's docs estimate 2 to 3x. These numbers show the harness works and where the time goes. They say nothing about bare-metal speed, and they are not for comparison with other tools. Bare-metal numbers come later.</span></p>
     <div class="table numbers">
       <table>
         <tr><th>Host</th><th>Snapshot restore<br>p50 / p99</th><th>Warm run<br>p50 / p99</th><th>Throughput</th><th>Cold boot<br>p50</th></tr>
@@ -571,10 +625,10 @@ print(pool.stats())</code></pre></div></div>
     <div class="tag">documentation</div>
     <h2>Read the manual.</h2>
     <div class="grid">
-      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md"><span class="ico">00</span><h3>Scope</h3><p>What it does and doesn't do, trust model, limitations.</p></a>
-      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md"><span class="ico">10</span><h3>Setup</h3><p>Host, kernel, guest image, networking, firewall.</p></a>
-      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md"><span class="ico">20</span><h3>API</h3><p>SandboxPool, Sandbox, Result, Settings and the trace format.</p></a>
-      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/30-decisions.md"><span class="ico">30</span><h3>Decisions</h3><p>Design choices and what was rejected.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg></span><h3>Scope</h3><p>What it does and doesn't do, trust model, limitations.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span><h3>Setup</h3><p>Host, kernel, guest image, networking, firewall.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg></span><h3>API</h3><p>SandboxPool, Sandbox, Result, Settings and the trace format.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/30-decisions.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><h3>Decisions</h3><p>Design choices and what was rejected.</p></a>
     </div>
   </section>
 
