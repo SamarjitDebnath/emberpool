@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from bench.stats import host_used_per_vm, reading
+from bench.stats import drift, host_used_per_vm, reading
 
 PROC = Path("/proc")
 MAX_SMAPS_ROLLUP = 16 * 1024  # a few hundred bytes in practice
@@ -170,16 +170,30 @@ HOST_BASELINES = {
 }
 
 
+def host_figure(mem: Mapping[str, Any], point: str) -> dict[str, Any] | None:
+    """What each running VM of one idle measurement took from MemAvailable,
+    against that measurement's baseline (HOST_BASELINES), with the noise rule
+    of stats.host_used_per_vm. The drift is that of this size's two
+    no-pool baselines; it is unknown (None) when either is missing.
+    None if the idle reading or its baseline is missing or malformed."""
+    snap = mem.get(point)
+    if not isinstance(snap, Mapping):
+        return None
+    listed = snap.get("listed")
+    vms = listed if isinstance(listed, int) and not isinstance(listed, bool) else 0
+    baseline = HOST_BASELINES[point]
+    figure = host_used_per_vm(
+        mem.get(baseline),
+        snap.get("mem_available"),
+        vms,
+        drift(mem.get("mem_available_before"), mem.get("mem_available_after_shutdown")),
+    )
+    return None if figure is None else {"baseline": baseline, **figure}
+
+
 def add_host_figures(mem: dict[str, Any]) -> None:
-    """Set `host` on each idle measurement in a size's `memory` object: what
-    each running VM took from MemAvailable, against that measurement's
-    baseline (HOST_BASELINES), or None if a reading is missing."""
-    for point, baseline in HOST_BASELINES.items():
+    """Set `host` on each idle measurement in a size's `memory` object."""
+    for point in HOST_BASELINES:
         snap = mem.get(point)
-        if not isinstance(snap, dict):
-            continue
-        listed = snap.get("listed")
-        figure = host_used_per_vm(
-            mem.get(baseline), snap.get("mem_available"), listed if isinstance(listed, int) else 0
-        )
-        snap["host"] = None if figure is None else {"baseline": baseline, **figure}
+        if isinstance(snap, dict):
+            snap["host"] = host_figure(mem, point)

@@ -176,7 +176,8 @@ def _results(virtualized: bool | None, **extra: Any) -> dict[str, Any]:
                 "latency_failures": 0,
                 "restore_s": {"startup": [0.5], "latency": [0.004, 0.006], "throughput": [0.009]},
                 "throughput": {"concurrency": 4, "requested": 10, "completed": 9, "failures": 1, "elapsed_s": 3.0},
-                # Spreads of 2 MiB per reading: 4 MiB of noise, 1.0 MiB per VM.
+                # Spreads of 2 MiB per reading: 4 MiB of jitter. The two no-pool baselines
+                # differ by 1 MiB of drift, so jitter sets the noise: 1.0 MiB per VM.
                 "memory": {
                     "mem_available_before": _reading(1000, 999, 1001),
                     "idle_startup": {
@@ -189,9 +190,9 @@ def _results(virtualized: bool | None, **extra: Any) -> dict[str, Any]:
                         "listed": 4,
                         "measured": 3,
                         "pss_bytes": [12 * MIB, 22 * MIB, 32 * MIB],
-                        "mem_available": _reading(904, 903, 905),  # 1 MiB drop: below noise
+                        "mem_available": _reading(1000, 999, 1001),  # 1 MiB drop: below noise
                     },
-                    "mem_available_after_shutdown": _reading(905, 904, 906),
+                    "mem_available_after_shutdown": _reading(1001, 1000, 1002),
                 },
             }
         ],
@@ -538,23 +539,52 @@ async def test_sample_mem_available_reads_meminfo(tmp_path: Path) -> None:
 def test_add_host_figures_json_shape() -> None:
     mem = _results(True)["sizes"][0]["memory"]
     memory.add_host_figures(mem)
+    common = {"vms": 4, "jitter_bytes": 4 * MIB, "drift_bytes": 1 * MIB, "noise_bytes": 4 * MIB}
     assert mem["idle_startup"]["host"] == {
         "baseline": "mem_available_before",
-        "vms": 4,
+        **common,
         "delta_bytes": 100 * MIB,
-        "noise_bytes": 4 * MIB,
+        "noise_source": "jitter",
         "per_vm_bytes": 25 * MIB,
         "noise_per_vm_bytes": 1 * MIB,
     }
     assert mem["idle_after_runs"]["host"] == {
         "baseline": "mem_available_after_shutdown",
-        "vms": 4,
+        **common,
         "delta_bytes": 1 * MIB,
-        "noise_bytes": 4 * MIB,
+        "noise_source": "jitter",
         "per_vm_bytes": "below noise",
         "noise_per_vm_bytes": 1 * MIB,
     }
     json.dumps(mem)  # stays plain JSON
+
+
+def test_add_host_figures_drift_dominates() -> None:
+    """The host wandered 60 MiB between the two no-pool baselines: a 50 MiB
+    drop that jitter alone would call real is below noise."""
+    mem = _results(True)["sizes"][0]["memory"]
+    mem["mem_available_after_shutdown"] = _reading(1060, 1059, 1061)
+    mem["idle_after_runs"]["mem_available"] = _reading(1010, 1009, 1011)
+    memory.add_host_figures(mem)
+    after = mem["idle_after_runs"]["host"]
+    assert after["delta_bytes"] == 50 * MIB and after["jitter_bytes"] == 4 * MIB
+    assert after["drift_bytes"] == 60 * MIB and after["noise_bytes"] == 60 * MIB
+    assert after["noise_source"] == "drift" and after["per_vm_bytes"] == "below noise"
+    start = mem["idle_startup"]["host"]  # the same drift applies to both figures
+    assert start["noise_source"] == "drift" and start["per_vm_bytes"] == 25 * MIB  # 100 > 60
+    assert start["noise_per_vm_bytes"] == 15 * MIB
+
+
+def test_add_host_figures_drift_unknown() -> None:
+    """No after-shutdown baseline (the pool did not close normally): no drift
+    estimate, the startup figure falls back to jitter and says so."""
+    mem = _results(True)["sizes"][0]["memory"]
+    del mem["mem_available_after_shutdown"]
+    memory.add_host_figures(mem)
+    start = mem["idle_startup"]["host"]
+    assert start["drift_bytes"] is None and start["noise_source"] == "jitter (drift unknown)"
+    assert start["noise_bytes"] == start["jitter_bytes"] == 4 * MIB and start["per_vm_bytes"] == 25 * MIB
+    assert mem["idle_after_runs"]["host"] is None  # its baseline is the missing one
 
 
 def test_add_host_figures_missing_baseline() -> None:
@@ -563,6 +593,78 @@ def test_add_host_figures_missing_baseline() -> None:
     mem["idle_startup"]["mem_available"] = {"samples_bytes": []}  # nothing readable
     memory.add_host_figures(mem)
     assert mem["idle_startup"]["host"] is None and mem["idle_after_runs"]["host"] is None
+
+
+def test_drift() -> None:
+    assert stats.drift(_r(1000, 4), _r(1060, 2)) == 60
+    assert stats.drift(_r(1060), _r(1000)) == 60  # absolute
+    assert stats.drift(None, _r(1)) is None
+    assert stats.drift(_r(1), {"samples_bytes": []}) is None
+
+
+@pytest.mark.parametrize(
+    ("drift", "delta_idle", "source", "noise", "expected"),
+    [
+        # baseline _r(1000, 4) and idle spread 6: jitter is 10.
+        (40, 900, "drift", 40, 25.0),  # drift dominates, change above it
+        (40, 970, "drift", 40, "below noise"),  # drift dominates, change of 30 within it
+        (40, 960, "drift", 40, "below noise"),  # exactly at the drift threshold
+        (40, 959, "drift", 40, 41 / 4),  # just above it
+        (40, 1040, "drift", 40, "below noise"),  # negative, exactly at the threshold
+        (40, 1041, "drift", 40, -41 / 4),  # negative, just above: shown as is
+        (3, 990, "jitter", 10, "below noise"),  # jitter dominates, exactly at it
+        (3, 989, "jitter", 10, 11 / 4),  # jitter dominates, just above
+        (10, 990, "jitter", 10, "below noise"),  # a tie goes to jitter; same noise
+        (None, 989, "jitter (drift unknown)", 10, 11 / 4),
+        (None, 990, "jitter (drift unknown)", 10, "below noise"),
+    ],
+)
+def test_host_used_per_vm_jitter_and_drift(
+    drift: int | None, delta_idle: int, source: str, noise: int, expected: Any
+) -> None:
+    got = stats.host_used_per_vm(_r(1000, 4), _r(delta_idle, 6), 4, drift)
+    assert got is not None
+    assert got["jitter_bytes"] == 10 and got["drift_bytes"] == drift
+    assert got["noise_source"] == source and got["noise_bytes"] == noise
+    assert got["noise_per_vm_bytes"] == noise / 4
+    assert got["delta_bytes"] == 1000 - delta_idle
+    assert got["per_vm_bytes"] == expected
+
+
+@pytest.mark.parametrize("drift", [-1, 1.5, "x"])
+def test_host_used_per_vm_rejects_bad_drift(drift: Any) -> None:
+    with pytest.raises(ValueError):
+        stats.host_used_per_vm(_r(1000), _r(900), 4, drift)
+
+
+def test_noise_cell_names_drift() -> None:
+    results = _results(True)
+    mem = results["sizes"][0]["memory"]
+    mem["mem_available_after_shutdown"] = _reading(1060, 1059, 1061)
+    rows = [line for line in render(results).splitlines() if line.startswith("| 4 | after")]
+    assert rows[0].endswith("| 25.0 | ±15.0 (drift) |")
+    assert rows[1].endswith("| below noise | ±15.0 (drift) |")
+
+
+def _v3_results(virtualized: bool | None) -> dict[str, Any]:
+    """A results file as schema /3 wrote it: `host` without jitter or drift."""
+    data = _results(virtualized, schema="emberpool-bench/3")
+    for point in ("idle_startup", "idle_after_runs"):
+        data["sizes"][0]["memory"][point]["host"] = {"per_vm_bytes": 1.0, "noise_bytes": 0}
+    return data
+
+
+def test_v3_results_file_loads_and_uses_the_current_rule(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    v3 = tmp_path / "v3.json"
+    v3.write_text(json.dumps(_v3_results(True)))
+    assert report.load(v3)["schema"] == "emberpool-bench/3"
+    assert report.main([str(v3)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(NESTED_LABEL)
+    rows = [line for line in out.splitlines() if line.startswith("| 4 | after")]
+    # Recomputed from the raw readings, not taken from the stored figure.
+    assert rows[0].endswith("| 25.0 | ±1.0 (jitter) |")
+    assert report.LEGACY_HOST_NOTE not in out
 
 
 # --------------------------------------------------------------------------
@@ -640,8 +742,8 @@ def test_memory_table() -> None:
     cells = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
     # size, when, measured, PSS p50, max, sum, host per VM, noise per VM
     assert cells == [
-        ["4", "after startup", "4 of 4", "20.0", "40.0", "100.0", "25.0", "±1.0"],
-        ["4", "after the timed runs", "3 of 4", "22.0", "32.0", "66.0", "below noise", "±1.0"],
+        ["4", "after startup", "4 of 4", "20.0", "40.0", "100.0", "25.0", "±1.0 (jitter)"],
+        ["4", "after the timed runs", "3 of 4", "22.0", "32.0", "66.0", "below noise", "±1.0 (jitter)"],
     ]
     assert report.LEGACY_HOST_NOTE not in text
 
@@ -714,8 +816,8 @@ def test_old_results_file_still_renders(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 def test_schema_is_bumped() -> None:
-    assert SCHEMA == "emberpool-bench/3"
-    assert set(report.READABLE_SCHEMAS) == {"emberpool-bench/1", "emberpool-bench/2", "emberpool-bench/3"}
+    assert SCHEMA == "emberpool-bench/4"
+    assert set(report.READABLE_SCHEMAS) == {f"emberpool-bench/{n}" for n in (1, 2, 3, 4)}
 
 
 # --------------------------------------------------------------------------

@@ -16,15 +16,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bench.memory import HOST_BASELINES
-from bench.stats import BELOW_NOISE, footprint, host_used_per_vm, per_item, rate, summarize
+from bench.memory import host_figure
+from bench.stats import BELOW_NOISE, footprint, per_item, rate, summarize
 
 # Written by bench.run. /2 added idle memory per size ("memory"); /3 samples
 # MemAvailable several times per reading, applies the noise rule and compares
-# the after-runs reading with a baseline taken after shutdown. /1 and /2 files
-# still load and render (/1 with n/a for the memory columns).
-SCHEMA = "emberpool-bench/3"
-READABLE_SCHEMAS = ("emberpool-bench/1", "emberpool-bench/2", SCHEMA)
+# the after-runs reading with a baseline taken after shutdown; /4 makes the
+# noise max(jitter, drift) and records both. /1 and /2 files still load and
+# render (/1 with n/a for the memory columns). /3 and /4 files carry the raw
+# readings, so both are rendered with the current noise rule.
+SCHEMA = "emberpool-bench/4"
+READABLE_SCHEMAS = ("emberpool-bench/1", "emberpool-bench/2", "emberpool-bench/3", SCHEMA)
 LEGACY_HOST_NOTE = (
     "This file predates emberpool-bench/3: host memory used per VM comes from single "
     "MemAvailable readings with no noise estimate, against the before-pool baseline."
@@ -92,7 +94,7 @@ def idle_memory(size: dict[str, Any], point: str) -> dict[str, Any]:
     without memory.
 
     From schema /3 the host figure is recomputed from the raw MemAvailable
-    readings with the noise rule (stats.host_used_per_vm). A /2 file has one
+    readings with the current noise rule (memory.host_figure). A /2 file has one
     reading each and no noise estimate: its figure is shown as it was, and
     `legacy` is set so the report says so.
     """
@@ -114,11 +116,12 @@ def idle_memory(size: dict[str, Any], point: str) -> dict[str, Any]:
             )
         )
     else:
-        figure = host_used_per_vm(mem.get(HOST_BASELINES[point]), snap.get("mem_available"), vms or 0)
+        figure = host_figure(mem, point)
         if figure is not None:
             per_vm = figure["per_vm_bytes"]
             host_cell = BELOW_NOISE if per_vm == BELOW_NOISE else _mib(per_vm)
-            noise_cell = "±" + _mib(figure["noise_per_vm_bytes"])
+            # The source says which estimate set the noise, or that drift is unknown.
+            noise_cell = f"±{_mib(figure['noise_per_vm_bytes'])} ({figure['noise_source']})"
     return {
         "listed": vms,
         "pss": footprint(_int_list(snap.get("pss_bytes"))) or {},
@@ -245,8 +248,9 @@ def render(results: dict[str, Any], fmt: str = "markdown") -> str:
             "Host memory used per VM: the drop in host MemAvailable (median of several samples) "
             "from a baseline without the pool, divided by the VMs running; the baseline is taken "
             "just before the pool starts for the startup row and just after it closes for the "
-            "after-runs row. A drop within the samples' spread is shown as below noise. The main "
-            "table shows the measurement after startup."
+            "after-runs row. The noise is the larger of the samples' jitter and the drift between "
+            "the two no-pool baselines; a drop within it is shown as below noise. The main table "
+            "shows the measurement after startup."
         )
         if _legacy_host(results):
             lines += ["", LEGACY_HOST_NOTE]
