@@ -17,15 +17,17 @@ concurrency:
 
 jobs:
   unit:
-    # aarch64, the only architecture emberpool is verified on.
-    runs-on: ubuntu-24.04-arm
+    # aarch64 is the only architecture emberpool is verified on. x64 runs the
+    # unit tests only: x86_64 is unverified, and no VM test has run there.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04-arm, ubuntu-latest]
         # 3.12 is the minimum (requires-python); the rest match the classifiers.
         python-version: ["3.12", "3.13", "3.14", "3.15"]
-    name: unit (Python ${{ matrix.python-version }})
+    name: unit (${{ matrix.os }}, Python ${{ matrix.python-version }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -41,3 +43,61 @@ jobs:
         run: cmp src/emberpool/_protocol.py src/emberpool/guest/_protocol.py
       - name: Shell scripts parse
         run: bash -n scripts/build-rootfs.sh
+
+  install-check:
+    # Job C: emberpool needs Linux with KVM. On macOS and Windows the wheel must
+    # still install, and SandboxPool and `emberpool check` must stop with the
+    # "needs Linux" message, not a crash or a traceback.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    name: install check (${{ matrix.os }})
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+
+      - name: Install the wheel into a fresh venv
+        run: |
+          venv="$RUNNER_TEMP/install-check"
+          uv venv --python 3.12 "$venv"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$venv/Scripts"; else bin="$venv/bin"; fi
+          uv pip install --python "$venv" dist/*.whl
+          echo "EP_BIN=$bin" >> "$GITHUB_ENV"
+
+      # The steps below run from $RUNNER_TEMP so the checkout cannot shadow the wheel.
+      - name: emberpool --help exits 0
+        working-directory: ${{ runner.temp }}
+        run: '"$EP_BIN/emberpool" --help'
+
+      - name: SandboxPool raises IsolationError saying "needs Linux"
+        working-directory: ${{ runner.temp }}
+        run: '"$EP_BIN/python" "$GITHUB_WORKSPACE/scripts/ci_install_check.py"'
+
+      - name: emberpool check exits 1 with "needs Linux" and no traceback
+        working-directory: ${{ runner.temp }}
+        run: |
+          set +e
+          "$EP_BIN/emberpool" check > check.out 2> check.err
+          code=$?
+          set -e
+          echo "--- stdout"; cat check.out
+          echo "--- stderr"; cat check.err
+          echo "--- exit code $code"
+          ok=1
+          if [ "$code" -ne 1 ]; then echo "::error::emberpool check exited $code, want 1"; ok=0; fi
+          if ! grep -q "needs Linux" check.out; then echo "::error::stdout lacks 'needs Linux'"; ok=0; fi
+          if grep -q "Traceback" check.err; then echo "::error::stderr has a traceback"; ok=0; fi
+          [ "$ok" = 1 ]

@@ -1,5 +1,7 @@
 # emberpool
 
+[![CI](https://github.com/SamarjitDebnath/emberpool/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SamarjitDebnath/emberpool/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/emberpool)](https://pypi.org/project/emberpool/)
+
 Firecracker microVM sandboxes for AI agent code, with deny-by-default egress and a host-side audit trail that the sandboxed code cannot alter.
 
 emberpool is a Python library that gives an AI agent a disposable Linux microVM for each piece of code it runs, and a host-recorded log of what that code tried to do over the network.
@@ -100,6 +102,19 @@ Only the configuration below has been tested. Anything not listed, including bar
 | Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
 | Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
 | Fresh Ubuntu 24.04 LTS, aarch64, no Docker | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 (from `emberpool setup`) | 6.1 (from `emberpool setup`) | 3.12 | Clean install from the wheel: `emberpool setup`, `sudo emberpool check`, a sandbox run with egress blocked |
+
+## Supported platforms
+
+emberpool runs sandboxes only on Linux with KVM. On other systems it installs, and `SandboxPool` and `emberpool check` stop with "emberpool needs Linux with KVM" instead of a crash.
+
+| Platform | Install | Unit tests | Sandboxes (VM tests) | Checked in CI |
+|---|---|---|---|---|
+| Linux aarch64 with KVM | Yes | Yes | Yes, verified on a nested-virtualization development host, not yet on bare metal (see Tested on, above) | Unit tests, Python 3.12 to 3.15 (no KVM on hosted runners) |
+| Linux x86_64 with KVM | Yes | Yes | Unverified: no VM test has run on x86_64 | Unit tests, Python 3.12 to 3.15 |
+| macOS | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
+| Windows | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
+
+On a Mac, run emberpool inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer), for development only; see Requirements, above. Windows can only run it through WSL2 with nested virtualization, which is untested.
 
 ## Using it as an agent tool
 
