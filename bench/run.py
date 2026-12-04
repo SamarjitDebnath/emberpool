@@ -9,7 +9,9 @@ bench/results/<timestamp>-<host>.json and a markdown table next to it.
 Everything is measured from outside the library (decision D1): `pool.run`
 and `SandboxPool.__aenter__` through the public API, and the engine's
 `restore` and `build_template` by wrapping FirecrackerEngine's methods in this
-process before any pool exists. See docs/bench/method.md.
+process before any pool exists. Idle memory per VM is read from /proc for the
+Firecracker pids those restores returned (bench/memory.py). See
+docs/bench/method.md.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from bench import hostinfo
+from bench import hostinfo, memory
 from bench.report import SCHEMA, render
 
 REPO = Path(__file__).resolve().parent.parent
@@ -67,13 +69,28 @@ class Recorder:
     restore_failures: int = 0
     restores_ok: int = 0
     build_s: list[float] = field(default_factory=list)
+    # Running VMs, vm_id -> Firecracker pid, from the VMHandle each restore
+    # returned (host facts). A VM leaves when the engine kills or cleans it up.
+    live: dict[str, int] = field(default_factory=dict)
     _restored: asyncio.Event | None = None
 
-    def restored(self, seconds: float) -> None:
+    def restored(self, seconds: float, handle: Any = None) -> None:
         self.restore_s.setdefault(self.phase, []).append(seconds)
         self.restores_ok += 1
+        self.track(handle)
         if self._restored is not None:
             self._restored.set()
+
+    def track(self, handle: Any) -> None:
+        from emberpool._types import VMHandle
+
+        if isinstance(handle, VMHandle):
+            self.live[handle.vm_id] = handle.pid
+
+    def untrack(self, handle: Any) -> None:
+        vm_id = getattr(handle, "vm_id", None)
+        if isinstance(vm_id, str):
+            self.live.pop(vm_id, None)
 
     async def wait_restores(self, count: int, timeout: float) -> None:
         """Wait until at least `count` restores have succeeded in total."""
@@ -84,8 +101,12 @@ class Recorder:
 
 
 def _timed(
-    method: Callable[..., Awaitable[Any]], on_ok: Callable[[float], None], on_fail: Callable[[], None]
+    method: Callable[..., Awaitable[Any]],
+    on_ok: Callable[[float, Any], None],
+    on_fail: Callable[[], None],
 ) -> Callable[..., Awaitable[Any]]:
+    """`method`, calling on_ok(seconds, value) when it returns."""
+
     @functools.wraps(method)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         start = time.perf_counter()
@@ -94,15 +115,28 @@ def _timed(
         except BaseException:
             on_fail()
             raise
-        on_ok(time.perf_counter() - start)
+        on_ok(time.perf_counter() - start, value)
         return value
+
+    return wrapper
+
+
+def _untracking(method: Callable[..., Awaitable[Any]], rec: Recorder) -> Callable[..., Awaitable[Any]]:
+    """`method(self, vm)`, first dropping `vm` from the running VMs."""
+
+    @functools.wraps(method)
+    async def wrapper(self: Any, vm: Any, *args: Any, **kwargs: Any) -> Any:
+        rec.untrack(vm)
+        return await method(self, vm, *args, **kwargs)
 
     return wrapper
 
 
 @contextlib.contextmanager
 def instrument(rec: Recorder) -> Iterator[None]:
-    """Time FirecrackerEngine.restore and build_template for the duration.
+    """Time FirecrackerEngine.restore and build_template for the duration, and
+    track running VMs (restore adds the returned VMHandle's pid, kill and
+    cleanup remove it) for the memory measurements.
 
     The pool's engine subclasses FirecrackerEngine and calls these through
     super(), so the class attributes are what runs. A pool start that records
@@ -113,17 +147,26 @@ def instrument(rec: Recorder) -> Iterator[None]:
 
     original_restore = FirecrackerEngine.restore
     original_build = FirecrackerEngine.build_template
+    original_kill = FirecrackerEngine.kill
+    original_cleanup = FirecrackerEngine.cleanup
 
     def failed() -> None:
         rec.restore_failures += 1
 
+    def built(seconds: float, _template: Any) -> None:
+        rec.build_s.append(seconds)
+
     FirecrackerEngine.restore = _timed(original_restore, rec.restored, failed)  # type: ignore[method-assign]
-    FirecrackerEngine.build_template = _timed(original_build, rec.build_s.append, lambda: None)  # type: ignore[method-assign]
+    FirecrackerEngine.build_template = _timed(original_build, built, lambda: None)  # type: ignore[method-assign]
+    FirecrackerEngine.kill = _untracking(original_kill, rec)  # type: ignore[method-assign]
+    FirecrackerEngine.cleanup = _untracking(original_cleanup, rec)  # type: ignore[method-assign]
     try:
         yield
     finally:
         FirecrackerEngine.restore = original_restore  # type: ignore[method-assign]
         FirecrackerEngine.build_template = original_build  # type: ignore[method-assign]
+        FirecrackerEngine.kill = original_kill  # type: ignore[method-assign]
+        FirecrackerEngine.cleanup = original_cleanup  # type: ignore[method-assign]
 
 
 # ----------------------------------------------------------------------
@@ -168,6 +211,22 @@ async def _one_run(pool: Any, timeout: float, reasons: dict[str, int]) -> tuple[
     return elapsed, True
 
 
+IDLE_SETTLE_S = 1.0  # after the last restore, before reading memory
+
+
+async def idle_memory(rec: Recorder) -> dict[str, Any]:
+    """Memory of the running VMs and the host, with the pool idle.
+
+    Waits IDLE_SETTLE_S so the last restored VM reaches the idle queue and its
+    guest settles after resume. The pids are the recorder's, from VMHandles.
+    MemAvailable is sampled after PSS, as several readings.
+    """
+    await asyncio.sleep(IDLE_SETTLE_S)
+    snap = memory.snapshot(dict(rec.live))
+    snap["mem_available"] = await memory.sample_mem_available()
+    return snap
+
+
 async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recorder) -> dict[str, Any]:
     from emberpool import SandboxPool
 
@@ -179,6 +238,8 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
     # still in flight when the pool closes land under "shutdown".
     rec.restore_s = out["restore_s"] = {}
     pool = SandboxPool(size=size, network=args.network)
+    mem: dict[str, Any] = {"mem_available_before": await memory.sample_mem_available()}
+    out["memory"] = mem
 
     rec.phase = "startup"
     log(f"size {size}: starting the pool")
@@ -194,6 +255,7 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
             )
         out["build_template_s"] = rec.build_s[-1]
         base = rec.restores_ok
+        mem["idle_startup"] = await idle_memory(rec)
 
         # Warm runs, one at a time. Before each, wait until the replacement
         # for every earlier run has been restored, so an idle VM is ready and
@@ -223,11 +285,12 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
         completed = 0
 
         async def caller() -> None:
-            nonlocal remaining, completed
+            nonlocal remaining, completed, done
             while remaining > 0:
                 remaining -= 1
-                elapsed, _ = await _one_run(pool, args.run_timeout, tp_reasons)
+                elapsed, took_vm = await _one_run(pool, args.run_timeout, tp_reasons)
                 completed += elapsed is not None
+                done += took_vm
 
         start = time.perf_counter()
         await asyncio.gather(*(caller() for _ in range(size)))
@@ -240,6 +303,10 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
         }
         for k, v in tp_reasons.items():
             reasons[k] = reasons.get(k, 0) + v
+
+        # Idle again: every run's replacement restored, no run in flight.
+        await rec.wait_restores(base + done, args.restore_wait)
+        mem["idle_after_runs"] = await idle_memory(rec)
     finally:
         rec.phase = "shutdown"
         log(f"size {size}: closing the pool")
@@ -247,6 +314,12 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
         await pool.__aexit__(None, None, None)
         out["pool_shutdown_s"] = time.perf_counter() - start
         rec.phase = "idle"
+    # Reached only when the pool ran and closed normally. The baseline for the
+    # after-runs host figure: the same moment minus the pool, which the
+    # shutdown above has just removed (nothing is torn down for it).
+    await asyncio.sleep(IDLE_SETTLE_S)
+    mem["mem_available_after_shutdown"] = await memory.sample_mem_available()
+    memory.add_host_figures(mem)
     out["failure_reasons"] = reasons
     return out
 
