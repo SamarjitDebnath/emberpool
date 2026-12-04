@@ -300,6 +300,33 @@ A named tuple `(path, size, sha256)`: the relative path, the size in bytes and t
 
 The API is asyncio only; there is no blocking variant in v0.1. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
 
+## Blocking use
+
+`SyncSandboxPool` is a blocking wrapper around `SandboxPool`, for scripts, notebooks and frameworks that call tools from worker threads. It takes exactly `SandboxPool`'s arguments and checks them when it is created, before anything starts. Isolation is the same: the async pool does all the work.
+
+```python
+from emberpool import SyncSandboxPool
+
+with SyncSandboxPool(size=2) as pool:
+    result = pool.run("print(1)", timeout=30)
+    print(result.stdout, pool.stats().ready)
+```
+
+- `with SyncSandboxPool(...) as pool:` starts the pool and closes it on exit. `pool.start()` (returns the pool) and `pool.close()` do the same by hand. A pool starts once.
+- `pool.run(code, timeout=30.0, files=None, outputs=None)` behaves like `await SandboxPool.run(...)` and returns the same `Result`; its arguments and errors are the same (`PoolExhausted`, `ValueError` for files without a `FilePolicy`, and so on).
+- `pool.stats()` returns a `PoolStats`.
+- `run` and `stats` raise `RuntimeError` if the pool is not open.
+
+**How it works.** The pool owns one private event loop in one daemon thread, and the async pool lives on that loop. Each call is handed to that loop and the calling thread waits for it. Any number of threads may call `run` at once; each call checks out its own VM.
+
+**Every wait is bounded.** Starting waits at most a fixed limit for the template build and the first restores. A run waits at most its `timeout` plus a fixed margin for teardown; past that the run is cancelled, its VM destroyed, and `TimeoutError` is raised. Closing is bounded too.
+
+**Not inside an event loop.** Calling `start`, `run` or `stats` from a thread that is running an event loop raises `RuntimeError`: it would block that loop. In async code, use `SandboxPool` directly.
+
+**Startup fails closed.** If starting fails, everything started is torn down (the loop thread included) and the error is raised, as for `SandboxPool`.
+
+**Closing.** `close()` closes the async pool on its loop, destroying every VM, then stops and joins the loop thread. It is idempotent. Runs still in progress end with the pool's error or `RuntimeError`. A pool still open when the main thread finishes is closed as the interpreter shuts down, even if the program dropped every reference to it (runs still in progress in other threads then end with `RuntimeError`); the exit hook holds pools only weakly, and an open pool stays reachable through its loop thread until it is closed. Prefer `with` or an explicit `close()`: the exit hook does not run if the process is killed.
+
 ## `Settings`
 
 A frozen object saying where emberpool finds its backend files and how it names what it creates. Every field is optional; a field left as `None` is filled from its environment variable, then from the default. If a required field is still missing, or any value is invalid (a relative path, a missing or non-executable file, a jail id of 0), creating the `SandboxPool` raises `ValueError` before anything is created.
