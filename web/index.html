@@ -174,6 +174,40 @@
   .numbers td { font-variant-numeric: tabular-nums; }
   .numbers td small { display: block; color: var(--dim); font: 12.5px var(--mono); }
 
+  /* Diagrams: inline SVG on a glass panel, readable on the dark theme. */
+  .figure { margin: 28px 0 0; padding: 22px; border-radius: var(--radius); background: var(--glass); border: 1px solid var(--line); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  .figure { overflow-x: auto; }
+  .figure svg { display: block; width: 100%; min-width: 620px; height: auto; }
+  .figure figcaption { margin-top: 12px; color: var(--muted); font-size: 14px; }
+  .figure .bx { fill: rgba(255, 255, 255, .03); stroke: rgba(255, 255, 255, .22); stroke-width: 1.2; }
+  .figure .bx.hot { fill: rgba(255, 122, 61, .08); stroke: rgba(255, 122, 61, .6); }
+  .figure .bx.host { fill: rgba(74, 222, 128, .06); stroke: rgba(74, 222, 128, .5); }
+  .figure .bx.guest { fill: rgba(248, 113, 113, .06); stroke: rgba(248, 113, 113, .5); }
+  .figure .edge { stroke: #9a958d; stroke-width: 1.4; fill: none; }
+  .figure .edge.ok { stroke: var(--green); }
+  .figure .edge.no { stroke: var(--red); stroke-dasharray: 5 4; }
+  .figure .wall { stroke: var(--amber); stroke-width: 1.4; stroke-dasharray: 7 5; fill: none; }
+  .figure text { font-family: var(--sans); font-size: 13px; fill: var(--fg); }
+  .figure text.m { font-family: var(--mono); font-size: 11.5px; fill: var(--muted); }
+  .figure text.t { font-weight: 600; font-size: 14px; }
+  .figure text.w { font-family: var(--mono); font-size: 11.5px; fill: var(--amber); }
+  .figure text.ok { fill: var(--green); } .figure text.no { fill: var(--red); }
+
+  /* When to use it. */
+  .fit { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .fit ul { margin: 12px 0 0; padding: 0; list-style: none; }
+  .fit li { position: relative; padding: 7px 0 7px 26px; color: var(--muted); font-size: 15px; border-top: 1px solid var(--line); }
+  .fit li:first-child { border-top: 0; }
+  .fit li strong { color: var(--fg); font-weight: 600; }
+  .fit .yes li::before { content: "✓"; position: absolute; left: 2px; color: var(--green); font-weight: 700; }
+  .fit .no li::before { content: "✕"; position: absolute; left: 2px; color: var(--red); font-weight: 700; }
+
+  /* Code recipes. */
+  .recipes { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+  .recipes .term { margin: 0; max-width: none; }
+  .recipes h3 { margin: 0 0 6px; font-size: 16px; }
+  .recipes p { margin: 0 0 12px; color: var(--muted); font-size: 14.5px; }
+
   /* Requirements as a check run. */
   .checks .ok::before { content: "[ ok ] "; }
 
@@ -199,6 +233,7 @@
     section { margin-top: 80px; }
     .steps li { grid-template-columns: 40px 1fr; }
     .trust th:nth-child(2), .trust td:nth-child(2) { display: none; }
+    .recipes { grid-template-columns: 1fr; }
     .numbers th:nth-child(4), .numbers td:nth-child(4), .numbers th:nth-child(5), .numbers td:nth-child(5) { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -214,8 +249,9 @@
 <nav>
   <a class="logo" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#14151a" stroke="rgba(255,255,255,.12)"/><path d="M8.5 10.5 15 16l-6.5 5.5" fill="none" stroke="#ff7a3d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><rect x="17" y="19.5" width="7.5" height="3.2" rx="1.6" fill="#ffb547"/></svg>emberpool</a>
   <div class="links">
-    <a href="#why">Why</a>
+    <a href="#when">When</a>
     <a href="#how">How</a>
+    <a href="#use">Use</a>
     <a href="#trust">Trust</a>
     <a href="#numbers">Numbers</a>
     <a href="#docs">Docs</a>
@@ -278,6 +314,32 @@
     </div>
   </section>
 
+  <section id="when" class="reveal">
+    <div class="tag">when to use it</div>
+    <h2>Use it when the code is untrusted and the evidence matters.</h2>
+    <p class="sub">emberpool is a library for one Linux host. It trades a little latency per run for a real VM boundary and a record of every network attempt.</p>
+    <div class="fit">
+      <div class="card yes"><span class="ico">good fit</span>
+        <ul>
+          <li><strong>An agent's code-execution tool.</strong> Each tool call gets a fresh VM, then it's destroyed.</li>
+          <li><strong>You need to know what the code tried.</strong> Every DNS query and connection verdict is recorded by the host.</li>
+          <li><strong>No network unless you name it.</strong> Default deny; allowlist domains, not IPs.</li>
+          <li><strong>Short runs with files in and out.</strong> Seconds to minutes, with host-controlled file transfer.</li>
+          <li><strong>Self-hosted.</strong> Your Linux host with KVM, no cloud service in the path.</li>
+        </ul>
+      </div>
+      <div class="card no"><span class="ico">not a fit</span>
+        <ul>
+          <li><strong>Long-lived or interactive sandboxes.</strong> One VM serves exactly one run.</li>
+          <li><strong>No root, or no KVM.</strong> v0.1 and 0.2 run as root on Linux with <code>/dev/kvm</code>.</li>
+          <li><strong>Scaling across hosts.</strong> One host, one pool per prefix, and one process that owns it.</li>
+          <li><strong>GPUs, or a blocking API.</strong> Neither exists; the API is asyncio only.</li>
+          <li><strong>Trusting what the code prints.</strong> stdout and exit code can be forged; trust the host-recorded fields.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
   <section id="how" class="reveal">
     <div class="tag">how it works</div>
     <h2>Boot once. Restore many. Destroy every time.</h2>
@@ -288,6 +350,169 @@
       <li><div class="num">04</div><div><strong>Tear down</strong><span>The VM is killed, its namespace deleted, and the host's trace comes back with the result.</span></div></li>
     </ol>
     <div class="note">Networking is deny by default. Allowlist domain names with <code>network="allow:pypi.org"</code> and emberpool's own resolver answers only those, while nftables on the host admits connections only to the addresses it returned.</div>
+
+    <figure class="figure">
+      <svg viewBox="0 0 860 380" role="img" aria-labelledby="d1t d1d">
+        <title id="d1t">emberpool architecture</title>
+        <desc id="d1d">Your application calls SandboxPool on the host. Each run happens in a Firecracker microVM under the jailer, in its own network namespace. DNS goes to the host resolver, connections pass through host nftables, and both are recorded in the trace returned with the result. A dashed line marks the trust boundary between host and guest.</desc>
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#9a958d"/></marker>
+          <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4ade80"/></marker>
+          <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#f87171"/></marker></defs>
+        <rect class="bx" x="20" y="30" width="170" height="70" rx="12"/>
+        <text class="t" x="40" y="60">Your agent or app</text>
+        <text class="m" x="40" y="82">await pool.run(code)</text>
+        <rect class="bx host" x="250" y="20" width="590" height="160" rx="14"/>
+        <text class="t" x="270" y="46">Host (Linux, root, KVM)</text>
+        <rect class="bx hot" x="270" y="62" width="160" height="96" rx="10"/>
+        <text class="t" x="285" y="88">SandboxPool</text>
+        <text class="m" x="285" y="108">warm VMs, ledger</text>
+        <text class="m" x="285" y="126">limits, timeout kill</text>
+        <text class="m" x="285" y="144">reads outputs</text>
+        <rect class="bx" x="450" y="62" width="170" height="96" rx="10"/>
+        <text class="t" x="465" y="88">Resolver</text>
+        <text class="m" x="465" y="108">answers allowlisted</text>
+        <text class="m" x="465" y="126">names only</text>
+        <text class="m" x="465" y="144">logs every query</text>
+        <rect class="bx" x="640" y="62" width="180" height="96" rx="10"/>
+        <text class="t" x="655" y="88">nftables</text>
+        <text class="m" x="655" y="108">per-VM allow set</text>
+        <text class="m" x="655" y="126">from resolver answers</text>
+        <text class="m" x="655" y="144">logs every verdict</text>
+        <path class="edge" d="M190 65 H262" marker-end="url(#ah)"/>
+        <path class="wall" d="M20 206 H840"/>
+        <text class="w" x="24" y="224">trust boundary: everything below is hostile</text>
+        <rect class="bx guest" x="250" y="240" width="370" height="120" rx="14"/>
+        <text class="t" x="270" y="266">Firecracker microVM (jailed)</text>
+        <text class="m" x="270" y="288">own kernel, 1 vCPU, 512 MiB, 1 GiB disk</text>
+        <text class="m" x="270" y="308">own network namespace, default deny</text>
+        <text class="m" x="270" y="328">agent on vsock, fresh python3 per run</text>
+        <text class="m" x="270" y="348">destroyed after one run</text>
+        <path class="edge" d="M330 158 V232" marker-end="url(#ah)"/>
+        <text class="m" x="338" y="196">code, files in (vsock)</text>
+        <path class="edge" d="M520 240 V166" marker-end="url(#ah)"/>
+        <text class="m" x="528" y="196">DNS</text>
+        <path class="edge ok" d="M600 240 C640 210 690 200 712 166" marker-end="url(#ahg)"/>
+        <text class="m ok" x="660" y="226">allowed</text>
+        <rect class="bx" x="650" y="270" width="190" height="56" rx="10"/>
+        <text class="t" x="668" y="295">Internet</text>
+        <text class="m" x="668" y="314">only allowlisted names</text>
+        <path class="edge ok" d="M760 158 V262" marker-end="url(#ahg)"/>
+        <path class="edge" d="M262 125 C220 125 200 110 190 98" marker-end="url(#ah)"/>
+        <text class="m" x="120" y="140">Result + host trace</text>
+      </svg>
+      <figcaption>Everything the guest can't be trusted to report is enforced and observed on the host: egress, the network trace, the timeout, and which files leave.</figcaption>
+    </figure>
+
+    <figure class="figure">
+      <svg viewBox="0 0 860 210" role="img" aria-labelledby="d2t d2d">
+        <title id="d2t">Lifecycle of a pool and a run</title>
+        <desc id="d2d">At pool start a template VM is booted once and snapshotted, or loaded from a saved template after its checks pass. Warm VMs are restored from it. Each run checks out a warm VM, runs once, and is destroyed while a replacement is restored. An elastic pool grows to max_size under load and shrinks to min_size when idle.</desc>
+        <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#9a958d"/></marker></defs>
+        <rect class="bx hot" x="10" y="40" width="180" height="86" rx="12"/>
+        <text class="t" x="26" y="66">Template</text>
+        <text class="m" x="26" y="86">boot once + snapshot,</text>
+        <text class="m" x="26" y="104">or saved + hash-checked</text>
+        <text class="m" x="26" y="120">rotated by age</text>
+        <path class="edge" d="M190 83 H222" marker-end="url(#ah2)"/>
+        <rect class="bx" x="230" y="40" width="180" height="86" rx="12"/>
+        <text class="t" x="246" y="66">Warm pool</text>
+        <text class="m" x="246" y="86">restored clones, idle</text>
+        <text class="m" x="246" y="104">min_size .. max_size</text>
+        <text class="m" x="246" y="120">shrinks when idle</text>
+        <path class="edge" d="M410 83 H442" marker-end="url(#ah2)"/>
+        <rect class="bx guest" x="450" y="40" width="180" height="86" rx="12"/>
+        <text class="t" x="466" y="66">One run</text>
+        <text class="m" x="466" y="86">clock set from host</text>
+        <text class="m" x="466" y="104">files in, code runs</text>
+        <text class="m" x="466" y="120">host kills at timeout</text>
+        <path class="edge" d="M630 83 H662" marker-end="url(#ah2)"/>
+        <rect class="bx host" x="670" y="40" width="180" height="86" rx="12"/>
+        <text class="t" x="686" y="66">Destroyed</text>
+        <text class="m" x="686" y="86">outputs read, trace</text>
+        <text class="m" x="686" y="104">done; namespace and</text>
+        <text class="m" x="686" y="120">jail removed</text>
+        <path class="edge" d="M540 126 C540 176 320 176 320 134" marker-end="url(#ah2)"/>
+        <text class="m" x="330" y="194">a replacement is restored in the background; a VM is never reused</text>
+      </svg>
+      <figcaption>Restoring a snapshot skips the kernel boot, so a run doesn't pay for one. Every VM serves exactly one run.</figcaption>
+    </figure>
+  </section>
+
+  <section id="use" class="reveal">
+    <div class="tag">how to use it</div>
+    <h2>Four patterns cover most uses.</h2>
+    <p class="sub">All of these are the real 0.2 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
+    <div class="recipes">
+      <div><h3>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span>run.py</span></div>
+<pre><code><span class="k">async with</span> SandboxPool(size=<span class="n">4</span>) <span class="k">as</span> pool:
+    r = <span class="k">await</span> pool.run(<span class="s">"print(2 + 2)"</span>, timeout=<span class="n">30</span>)
+    <span class="k">if</span> r.error:          <span class="c"># host-recorded</span>
+        ...
+    print(r.stdout)       <span class="c"># untrusted</span></code></pre></div></div>
+      <div><h3>Allow a domain and audit it</h3><p>Name domains, not IPs. The trace lists every lookup and connection.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span>network.py</span></div>
+<pre><code>pool = SandboxPool(size=<span class="n">2</span>, network=<span class="s">"allow:pypi.org"</span>)
+<span class="k">async with</span> pool:
+    r = <span class="k">await</span> pool.run(code, timeout=<span class="n">60</span>)
+    <span class="k">for</span> event <span class="k">in</span> r.trace:   <span class="c"># dns and conn events</span>
+        print(event)
+    <span class="k">assert</span> r.trace.complete</code></pre></div></div>
+      <div><h3>Files in and out</h3><p>Off unless the pool has a <code>FilePolicy</code>. The host decides every byte that moves.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span>files.py</span></div>
+<pre><code>policy = FilePolicy(inbound=<span class="k">True</span>, outbound=<span class="k">True</span>)
+<span class="k">async with</span> SandboxPool(size=<span class="n">2</span>, files=policy) <span class="k">as</span> pool:
+    r = <span class="k">await</span> pool.run(
+        <span class="s">"...in/data.csv to out/chart.png..."</span>,
+        files={<span class="s">"data.csv"</span>: csv_bytes},
+        outputs=[<span class="s">"chart.png"</span>],
+    )
+    png = r.outputs.get(<span class="s">"chart.png"</span>)  <span class="c"># untrusted</span>
+    print(r.files_out, r.outputs_refused)</code></pre></div></div>
+      <div><h3>Behind a web service</h3><p>Elastic for bursts, back to <code>min_size</code> when idle. Run <strong>one</strong> server worker: each worker would start its own pool.</p>
+        <div class="term"><div class="bar"><i></i><i></i><i></i><span>service.py</span></div>
+<pre><code>pool = SandboxPool(
+    max_size=<span class="n">16</span>, min_size=<span class="n">2</span>, idle_ttl=<span class="n">300</span>,
+)  <span class="c"># enter it in the app's lifespan</span>
+<span class="c"># serve with: uvicorn app:app --workers 1</span>
+<span class="k">try</span>:
+    r = <span class="k">await</span> pool.run(code, timeout=<span class="n">30</span>)
+<span class="k">except</span> PoolExhausted:  <span class="c"># TimeoutError: 503</span>
+    ...
+print(pool.stats())</code></pre></div></div>
+    </div>
+
+    <figure class="figure">
+      <svg viewBox="0 0 860 230" role="img" aria-labelledby="d3t d3d">
+        <title id="d3t">File transfer</title>
+        <desc id="d3d">File transfer is off unless the pool has a FilePolicy. Inputs are pushed by the host in the request and written read-only under in/. Outputs are pulled by the host: after the VM is killed, the host reads only the named files under out/ from the scratch drive with debugfs, without mounting it, and records each file's size and sha256. The guest never sends a file.</desc>
+        <defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#4ade80"/></marker>
+          <marker id="ah3r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#f87171"/></marker></defs>
+        <rect class="bx host" x="20" y="30" width="250" height="170" rx="14"/>
+        <text class="t" x="40" y="56">Host, with FilePolicy</text>
+        <text class="m" x="40" y="80">files={"data.csv": b"..."}</text>
+        <text class="m" x="40" y="100">outputs=["chart.png"]</text>
+        <text class="m" x="40" y="140">Result.files_in / files_out</text>
+        <text class="m" x="40" y="160">size + sha256, host-computed</text>
+        <text class="m" x="40" y="180">Result.outputs: bytes</text>
+        <path class="wall" d="M330 20 V210"/>
+        <text class="w" x="338" y="36">trust boundary</text>
+        <rect class="bx guest" x="580" y="30" width="260" height="170" rx="14"/>
+        <text class="t" x="600" y="56">MicroVM, one run</text>
+        <text class="m" x="600" y="84">in/data.csv   read-only</text>
+        <text class="m" x="600" y="104">code runs</text>
+        <text class="m" x="600" y="124">out/chart.png written</text>
+        <text class="m" x="600" y="150">VM killed, disk kept</text>
+        <path class="edge ok" d="M270 82 H572" marker-end="url(#ah3)"/>
+        <text class="m ok" x="345" y="74">1. host pushes inputs</text>
+        <path class="edge ok" d="M580 170 H278" marker-end="url(#ah3)"/>
+        <text class="m ok" x="345" y="184">2. host pulls named outputs</text>
+        <text class="m ok" x="345" y="200">   (debugfs, never mounted)</text>
+        <path class="edge no" d="M580 124 C470 124 470 124 360 124"/>
+        <text class="m no" x="345" y="116">guest push: no such path</text>
+      </svg>
+      <figcaption>Off by default. Each direction is switched on separately, with size and count limits. Symlinks, devices, FIFOs and hard links in <code>out/</code> are refused per file.</figcaption>
+    </figure>
   </section>
 
   <section id="trust" class="reveal">
@@ -300,7 +525,10 @@
         <tr><td><code>trace</code></td><td>Host resolver and nftables</td><td><span class="badge host">host</span>Complete; the guest can't alter it</td></tr>
         <tr><td><code>timed_out</code></td><td>Host</td><td><span class="badge host">host</span>The host killed the VM</td></tr>
         <tr><td><code>error</code></td><td>Host</td><td><span class="badge host">host</span>Set when there is no guest result: timeout or agent failure</td></tr>
+        <tr><td><code>files_in</code>, <code>files_out</code></td><td>Host</td><td><span class="badge host">host</span>Path, size and sha256 of every file moved</td></tr>
+        <tr><td><code>outputs_refused</code></td><td>Host</td><td><span class="badge host">host</span>Fixed reasons: missing, not a regular file, too large</td></tr>
         <tr><td><code>file_changes</code></td><td>Host, reading the scratch drive</td><td><span class="badge adv">advisory</span>End state only</td></tr>
+        <tr><td><code>outputs</code> (bytes)</td><td>Host reads them; the code wrote them</td><td><span class="badge guest">guest</span>Exactly the files asked for; their content is untrusted</td></tr>
         <tr><td><code>stdout</code>, <code>exit_code</code></td><td>Guest agent</td><td><span class="badge guest">guest</span>Code in the sandbox can forge them</td></tr>
       </table>
     </div>
@@ -330,11 +558,12 @@
 <span class="ps">$</span> sudo .venv/bin/emberpool setup
 <span class="ps">$</span> sudo .venv/bin/emberpool check
 <span class="ok"></span>Linux with KVM, aarch64 or x86_64 (verified under nested virtualization)
+<span class="ok"></span>macOS: a Linux VM with nested virtualization (M3+, macOS 15+); Windows 11: WSL2 (untested)
 <span class="ok"></span>Firecracker v1.18.0 and its jailer, installed by setup
 <span class="ok"></span>6.1 guest kernel with VMGenID and the guest image, installed by setup
 <span class="ok"></span>Python 3.12+
 <span class="ok"></span>iproute2, nftables, e2fsprogs
-<span class="n">[warn]</span> runs as root in v0.1</code></pre>
+<span class="n">[warn]</span> runs as root; one process owns the pool</code></pre>
     </div>
   </section>
 
