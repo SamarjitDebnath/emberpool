@@ -6,11 +6,17 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
-## Unreleased
+## 0.1.1 (2026-12-04)
+
+The project moves from pre-alpha to alpha (`Development Status :: 3 - Alpha`): v0.1's features work end to end and the full test suite passes on aarch64 and x86_64, both under nested virtualization. It has not run on bare metal. No API changes.
 
 ### Added
 
 - x86_64 is verified: the full test suite, VM tests included, passes as root on a GitHub-hosted x86_64 runner (nested KVM), run by the manual `vm-tests.yml` workflow. `emberpool setup` no longer calls the x86_64 guest kernel unverified.
+
+### Documentation
+
+- Setup steps for Windows 11 through WSL2 with nested virtualization. Untested.
 
 ### Fixed
 

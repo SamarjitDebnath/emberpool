@@ -6,7 +6,7 @@ Related: [setup](10-setup.md) · [API](20-api.md) · [decisions](30-decisions.md
 
 ## Status
 
-Pre-alpha. The library is implemented for v0.1 and runs end to end on an aarch64 development host: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It has not yet been run on bare metal or released. Any number marked `TARGET` is a goal, not a measurement.
+Alpha. The library is implemented for v0.1 and runs end to end under nested virtualization on aarch64 and x86_64: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It is on PyPI but has not yet been run on bare metal. Any number marked `TARGET` is a goal, not a measurement.
 
 ## What it is
 
