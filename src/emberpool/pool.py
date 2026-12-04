@@ -29,8 +29,10 @@ it is idle, the reaper destroys ready VMs above `min_size`. Shrinking only
 ever takes VMs off the ready queue, synchronously, so it cannot race a
 checkout, and each shrunk VM goes through the same teardown as after a run.
 
-Templates. All clones of one template resume from one boot and share its
-guest kernel's address layout (KASLR). With `templates` > 1 the pool builds
+Templates. All clones of one template resume from one boot and share what
+the guest randomised at that boot, such as the warm agent's address layout
+(and the kernel's, only if the guest kernel has KASLR active, which the
+supported kernel does not). With `templates` > 1 the pool builds
 that many from separate boots and each restore picks one uniformly at random
 (`secrets`). With `template_max_age`, a rotation task replaces the oldest
 template once it is older than that: it builds and probes the replacement,
@@ -373,8 +375,8 @@ class SandboxPool:
 
     `templates` (1..8, default 1) templates are built at start, each from its
     own boot and each checked for VMGenID before it serves; every restore
-    picks one uniformly at random, so clones do not all share one guest
-    kernel address layout. `template_max_age` (seconds, default None: never)
+    picks one uniformly at random, so clones do not all share what the
+    guest randomised at one boot. `template_max_age` (seconds, default None: never)
     replaces a template once it is older than that, one at a time in the
     background; a failed rebuild keeps the old template serving and is
     retried with backoff. Cost: each template's memory file is up to the
@@ -382,7 +384,9 @@ class SandboxPool:
     filesystem and the scratch drive, on disk in the pool's work directory;
     while clones run, each template's memory is also shared in the host page
     cache. A rotation briefly holds one more template, and a retired one
-    stays until its last VM is destroyed. `templates * memory_mib` must not
+    stays until its last VM is destroyed. Like the build and probe at start,
+    a rebuild's template VM and its probe VM are short-lived and not counted
+    against `max_size`. `templates * memory_mib` must not
     exceed 64 GiB, and each build checks that the work directory has room
     for one memory file. Template age counts from when this pool started
     serving it.
