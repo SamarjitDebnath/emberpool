@@ -94,6 +94,7 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Rejected:** A sync API first, or both from the start.
 
 ## File transfer deferred to v0.2
+**Superseded** in 0.2.0 by "File transfer, host-initiated and off by default" below.
 **Date:** 2026-11-27
 **Decision:** v0.1 runs code only. The request frame reserves an optional `files` field so v0.2 can add file transfer without a protocol change.
 **Why:** Protects the v0.1 schedule while keeping the guest protocol stable.

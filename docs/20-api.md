@@ -4,7 +4,7 @@ The public Python API.
 
 Related: [scope](00-scope.md) · [setup](10-setup.md) · [decisions](30-decisions.md)
 
-> **Pre-release.** This page describes the v0.1 API as implemented. Names and signatures may still change before the first release.
+> **Alpha.** This page describes the 0.2 API as implemented. Names and signatures may change in a 0.x minor release; see the changelog.
 
 ## Public surface
 
