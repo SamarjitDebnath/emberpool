@@ -262,6 +262,35 @@ emberpool is alpha. It has run end to end only under nested virtualization (an a
 - [ ] Run as root under a service manager (for example a systemd unit) with a restart policy. Start the pool inside `async with SandboxPool(...)` so it is torn down on exit.
 - [ ] Size the host for the pool: each sandbox can use up to `memory_mib` + 64 MiB of RAM and `vcpus` CPUs' worth of time (1 vCPU and 512 MiB by default). Plan for `size` idle VMs, plus every VM currently running code, plus replacements being restored. The host needs cgroup v2 with the `memory`, `cpu` and `pids` controllers. With swap enabled, `memory.max` does not stop swapping; disable swap or set swap limits if that matters to you.
 - [ ] Choose `size` and per-run `timeout` for your load. A run waits for a free VM within its own timeout.
+- [ ] Make SIGTERM shut the pool down cleanly (see below), and give the service manager a stop timeout long enough for teardown.
+
+#### Shutting down
+
+Leaving `async with SandboxPool(...)` tears everything down: replacement restores are stopped, every VM is killed, including ones still running code, and after the VMs the work folder, the trace reader, the nftables table and the namespaces go too. This happens on a normal exit, on an exception, and on task cancellation; teardown runs to the end even if the task is cancelled again meanwhile. A pool that fails or is cancelled while starting tears down what it had started.
+
+emberpool installs no signal handlers. Python's default SIGTERM action ends the process at once, without teardown. An application that wants SIGTERM to shut down cleanly should cancel its main task, or otherwise leave the `async with` block:
+
+```python
+import asyncio
+import contextlib
+import signal
+
+from emberpool import SandboxPool
+
+
+async def main() -> None:
+    task = asyncio.current_task()
+    assert task is not None
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    async with SandboxPool(size=4) as pool:
+        await serve(pool)  # your application
+
+
+with contextlib.suppress(asyncio.CancelledError):
+    asyncio.run(main())
+```
+
+After a SIGKILL, a crash, or a SIGTERM the application does not handle, nothing is torn down. The next pool start with the same prefix reads the ledger the dead pool left in the jail base and removes what it recorded before starting anything (see [Operations](#8-operations)).
 
 ### 7. Verify on this host before traffic
 
