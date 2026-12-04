@@ -12,6 +12,10 @@ emberpool follows [semantic versioning](https://semver.org/), with the usual rul
 
 - x86_64 is verified: the full test suite, VM tests included, passes as root on a GitHub-hosted x86_64 runner (nested KVM), run by the manual `vm-tests.yml` workflow. `emberpool setup` no longer calls the x86_64 guest kernel unverified.
 
+### Documentation
+
+- Setup steps for Windows 11 through WSL2 with nested virtualization. Untested.
+
 ### Fixed
 
 - A setup test looked for the aarch64 name of the bound VMGenID device and failed on x86_64, where the device comes from ACPI.

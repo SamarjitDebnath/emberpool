@@ -21,6 +21,32 @@ Related: [scope](00-scope.md) · [API](20-api.md) · [decisions](30-decisions.md
 
 Firecracker is Linux-only. On Apple Silicon (M3 or newer, macOS 15 or newer), run an Ubuntu VM with nested virtualization turned on and do everything inside it. `/dev/kvm` appears in that VM, but timings measured there are inflated by nesting and must not be reported as benchmark results.
 
+### Running on Windows (WSL2, untested)
+
+emberpool does not run on Windows itself: Firecracker, the jailer and the per-VM networking are Linux-only. On Windows 11 it can run inside WSL2, which is a Linux kernel in a Hyper-V VM. That is nested virtualization, like the Mac setup above, so treat it as a development host and never report its timings as benchmarks. **This path has not been tested yet.** `sudo emberpool check` reports anything missing.
+
+1. Use Windows 11 on an x64 (Intel or AMD) machine with virtualization turned on in the firmware. Windows 10 ignores the nested-virtualization setting.
+2. Install WSL and Ubuntu from PowerShell: `wsl --install -d Ubuntu-24.04`.
+3. Turn on nested virtualization, and the cgroup v2 hierarchy the jailer needs, in `%UserProfile%\.wslconfig`:
+
+   ```
+   [wsl2]
+   nestedVirtualization=true
+   kernelCommandLine=cgroup_no_v1=all
+   ```
+
+4. Turn on systemd inside Ubuntu, in `/etc/wsl.conf`:
+
+   ```
+   [boot]
+   systemd=true
+   ```
+
+5. Restart WSL from PowerShell with `wsl --shutdown`, open Ubuntu again, and check that `/dev/kvm` exists and that `/sys/fs/cgroup` is cgroup2: `ls -l /dev/kvm` and `stat -fc %T /sys/fs/cgroup` (it should print `cgroup2fs`).
+6. Inside Ubuntu, install the host tools (`sudo apt install nftables iproute2 e2fsprogs python3-venv`), then follow [Setting up with the emberpool command](#setting-up-with-the-emberpool-command).
+
+If Docker Engine runs inside the same Ubuntu distribution, its firewall needs the same exception as on any Docker host; see [Hosts with another firewall](#hosts-with-another-firewall-for-example-docker). Docker Desktop runs in its own WSL distribution and does not touch Ubuntu's firewall.
+
 ## Setting up with the emberpool command
 
 Installing the package gives an `emberpool` command that prepares a host in one step:
@@ -182,7 +208,7 @@ Firecracker API sockets are created as `/tmp/fc-*.sock`. Remove any left behind 
 
 ## Production checklist
 
-emberpool is pre-alpha. It has run end to end only on an aarch64 development host inside a nested-virtualization VM, never on bare metal. Work through this list on the production machine before sending it real traffic, and treat any item you cannot tick as a blocker.
+emberpool is pre-alpha. It has run end to end only under nested virtualization (an aarch64 development VM and an x86_64 GitHub-hosted runner), never on bare metal. Work through this list on the production machine before sending it real traffic, and treat any item you cannot tick as a blocker.
 
 ### 1. Host
 

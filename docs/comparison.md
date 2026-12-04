@@ -13,7 +13,7 @@ This compares emberpool with three other sandboxes for AI agent code, on the poi
 | Record of DNS queries and connection attempts returned to the caller | Yes: every DNS query and every allowed or dropped connection, per run, in `Result.trace` | Not documented | Proxy "access auditing" is listed; DNS queries and blocked attempts not documented | Not documented |
 | How you run it | A Python library inside your own process | An embeddable library that spawns VMs as child processes; also a CLI and MCP server | A self-hosted multi-component service (API, scheduler, proxy, node agent) | A hosted cloud service; also self-hostable |
 | Self-hosting | Only self-hosted | Runs locally | Single node or cluster: Terraform, Kubernetes (preview), bare metal | Docker Compose on one Linux host with KVM; Terraform for GCP, AWS and Azure; Kubernetes |
-| Host platforms | Linux with KVM; verified on aarch64 only | macOS on Apple Silicon, Linux with KVM, Windows with WHP | x86_64 Linux with KVM; ARM64 support also stated | Linux with KVM (self-hosted) |
+| Host platforms | Linux with KVM; verified on aarch64 and x86_64 (nested virtualization only); Windows 11 through WSL2 untested | macOS on Apple Silicon, Linux with KVM, Windows with WHP | x86_64 Linux with KVM; ARM64 support also stated | Linux with KVM (self-hosted) |
 | License | MIT | Apache 2.0 | Apache 2.0 | Apache 2.0 (runtime) |
 
 ## Where emberpool differs
@@ -24,7 +24,7 @@ This compares emberpool with three other sandboxes for AI agent code, on the poi
 
 ## Where the others go further
 
-- **Platforms.** microsandbox runs on macOS and Windows; CubeSandbox and E2B run on x86_64. emberpool is verified on aarch64 Linux only.
+- **Platforms.** microsandbox runs on macOS and Windows; CubeSandbox and E2B run on x86_64. emberpool runs on Linux only, verified on aarch64 and x86_64 under nested virtualization; on Windows it needs WSL2, which is untested.
 - **Scale and operations.** CubeSandbox and E2B scale to clusters and offer managed or one-command deployments; emberpool is one pool on one host.
 - **Maturity.** emberpool is pre-alpha; E2B runs as a hosted service.
 - **Richer egress rules.** CubeSandbox filters by path and method, and E2B can inject headers and secrets through its proxy.

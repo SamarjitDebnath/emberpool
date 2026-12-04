@@ -116,8 +116,9 @@ emberpool runs sandboxes only on Linux with KVM. On other systems it installs, a
 | Linux x86_64 with KVM | Yes | Yes | Yes, verified on a nested-virtualization GitHub-hosted runner, not yet on bare metal | Unit tests, Python 3.12 to 3.15; full suite with VM tests in `vm-tests.yml` (manual) |
 | macOS | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
 | Windows | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
+| Windows 11 through WSL2 | Yes, inside WSL2 | Not run | Untested: should work with nested virtualization turned on; see [setup](docs/10-setup.md#running-on-windows-wsl2-untested) | No (hosted Windows runners have no WSL2) |
 
-On a Mac, run emberpool inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer), for development only; see Requirements, above. Windows can only run it through WSL2 with nested virtualization, which is untested.
+On a Mac, run emberpool inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer), for development only; see Requirements, above. On Windows 11, run it inside WSL2 with nested virtualization; the steps are in [setup](docs/10-setup.md#running-on-windows-wsl2-untested), and this path is untested.
 
 ## Using it as an agent tool
 
