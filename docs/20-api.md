@@ -21,6 +21,9 @@ Only these names, exported from `emberpool`, are public and stable once released
 | `PoolStats` | What `SandboxPool.stats()` returns: the pool's current counts |
 | `FilePolicy` | Turns on file transfer for a pool, per direction, with size and count limits |
 | `FileRecord` | One transferred file as the host measured it: path, size, SHA-256 |
+| `SyncSandboxPool` | Blocking wrapper around `SandboxPool` for threads, scripts and notebooks |
+| `Policy` | A reviewed TOML policy file: network, pool shape, limits, file transfer, service limits |
+| `export_jsonl`, `verify_jsonl`, `VerifyResult` | Tamper-evident trace export (hash chain, optional HMAC) and its verification |
 
 Everything else, including modules whose names start with `_`, is internal.
 
@@ -298,7 +301,7 @@ Output bytes are held in host memory, in the `Result`; size `max_out_bytes` for 
 
 A named tuple `(path, size, sha256)`: the relative path, the size in bytes and the lowercase hex SHA-256 of the content, measured on the host.
 
-The API is asyncio only; there is no blocking variant in v0.1. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
+The API is asyncio first; `SyncSandboxPool` (below) wraps it for blocking code. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
 
 ## Blocking use
 

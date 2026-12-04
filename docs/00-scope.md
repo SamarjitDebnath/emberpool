@@ -61,7 +61,6 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 ## Not in scope
 
 - Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
-- A blocking (sync) API. v0.1 is asyncio only.
 - Running without root. v0.1 must run as root on the host.
 - Long-lived or interactive sandboxes. A sandbox lives for one run.
 - Non-Linux hosts. Firecracker needs Linux with KVM. On a Mac, run inside a Linux VM with nested virtualization, for development only.

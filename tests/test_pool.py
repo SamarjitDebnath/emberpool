@@ -84,8 +84,9 @@ def assert_clean(eng: FakeEngine, net: FakeNetPolicy) -> None:
 
 def test_public_exports():
     assert sorted(emberpool.__all__) == [
-        "FilePolicy", "FileRecord", "IsolationError", "PoolExhausted", "PoolStats", "Result", "Sandbox",
-        "SandboxPool", "Settings",
+        "FilePolicy", "FileRecord", "IsolationError", "Policy", "PoolExhausted", "PoolStats", "Result",
+        "Sandbox", "SandboxPool", "Settings", "SyncSandboxPool", "VerifyResult", "export_jsonl",
+        "verify_jsonl",
     ]
     assert emberpool.FilePolicy is FilePolicy
     assert emberpool.FileRecord is FileRecord

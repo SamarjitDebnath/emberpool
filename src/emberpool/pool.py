@@ -598,6 +598,16 @@ class SandboxPool:
     def network(self) -> str:
         return str(self._policy)
 
+    @property
+    def files(self) -> FilePolicy | None:
+        """The pool's file-transfer policy; None means file transfer is off."""
+        return self._file_policy
+
+    @property
+    def is_open(self) -> bool:
+        """True while the pool is started, not closed and not broken."""
+        return self._state == "open" and self._broken is None
+
     def stats(self) -> PoolStats:
         """A snapshot of the pool's counts. Synchronous; no I/O."""
         return PoolStats(

@@ -442,11 +442,11 @@ class ExecResponse:
 
 
 def _pool_policy(pool: SandboxPool) -> FilePolicy | None:
-    return pool._file_policy  # same package; the pool has no public accessor in 0.3
+    return pool.files
 
 
 def _pool_open(pool: SandboxPool) -> bool:
-    return pool._state == "open" and pool._broken is None
+    return pool.is_open
 
 
 def _policy_dict(policy: FilePolicy | None) -> dict[str, Any] | None:
