@@ -44,7 +44,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import fcntl
 import hashlib
 import importlib.metadata
 import json
@@ -391,8 +390,14 @@ def _emberpool_version() -> str:
 # Folder helpers (all relative to an open folder fd)
 # --------------------------------------------------------------------------
 
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+# POSIX-only names are looked up at first use, not at import, so that
+# `import emberpool` works on any OS and SandboxPool reaches the platform guard.
+def _dir_flags() -> int:
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _file_flags() -> int:
+    return os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 
 def _lexists(name: str, dfd: int) -> bool:
@@ -422,7 +427,7 @@ def _remove_slot(dfd: int, name: str, where: Path) -> None:
     if not stat.S_ISDIR(st.st_mode):
         os.unlink(name, dir_fd=dfd)
         return
-    sfd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+    sfd = os.open(name, _dir_flags(), dir_fd=dfd)
     try:
         for entry in sorted(_SLOT_ENTRIES):
             try:
@@ -455,6 +460,8 @@ def _open_lock(dfd: int, where: Path) -> int:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
             raise StoreError(f"{where / LOCK_NAME} must be a private regular file owned by root")
+        import fcntl  # POSIX only; see _dir_flags()
+
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -592,7 +599,7 @@ class FileTemplateStore:
             except OSError as e:
                 raise StoreError(f"cannot create template store {self.dir}: {e.strerror}") from None
         try:
-            fd = os.open(self.dir, _DIR_FLAGS)
+            fd = os.open(self.dir, _dir_flags())
         except FileNotFoundError:
             if create:
                 raise StoreError(f"template store {self.dir} vanished") from None
@@ -707,7 +714,7 @@ class FileTemplateStore:
         name = _slot_name(slot)
         where = f"saved template {slot}"
         try:
-            sfd = os.open(name, _DIR_FLAGS, dir_fd=dfd)
+            sfd = os.open(name, _dir_flags(), dir_fd=dfd)
         except OSError as e:
             if e.errno in (errno.ELOOP, errno.ENOTDIR):
                 raise _Reject(f"{where} is not a folder (or is a symlink); rebuilding") from None
@@ -744,7 +751,7 @@ class FileTemplateStore:
 
     def _read_manifest(self, sfd: int, where: str) -> TemplateManifest:
         try:
-            fd = os.open(MANIFEST_NAME, _FILE_FLAGS, dir_fd=sfd)
+            fd = os.open(MANIFEST_NAME, _file_flags(), dir_fd=sfd)
         except OSError as e:
             if e.errno == errno.ELOOP:
                 raise _Reject(f"{where}: manifest is a symlink; rebuilding") from None
@@ -769,7 +776,7 @@ class FileTemplateStore:
         self, sfd: int, fname: str, where: str, deadline: float, budget: int
     ) -> tuple[str, int]:
         try:
-            fd = os.open(fname, _FILE_FLAGS, dir_fd=sfd)
+            fd = os.open(fname, _file_flags(), dir_fd=sfd)
         except OSError as e:
             if e.errno == errno.ELOOP:
                 raise _Reject(f"{where}: {fname} is a symlink; rebuilding") from None
@@ -840,13 +847,13 @@ class FileTemplateStore:
         os.mkdir(new, _DIR_MODE, dir_fd=dfd)
         committed = False
         try:
-            nfd = os.open(new, _DIR_FLAGS, dir_fd=dfd)
+            nfd = os.open(new, _dir_flags(), dir_fd=dfd)
             try:
                 os.fchmod(nfd, _DIR_MODE)
                 files: dict[str, str] = {}
                 for fname, src in sources.items():
                     os.link(src, fname, dst_dir_fd=nfd, follow_symlinks=False)
-                    fd = os.open(fname, _FILE_FLAGS, dir_fd=nfd)
+                    fd = os.open(fname, _file_flags(), dir_fd=nfd)
                     try:
                         st = os.fstat(fd)
                         want = stats[fname]
@@ -943,7 +950,7 @@ def remove_store(template_dir: Path) -> list[str]:
         return [f"{path}: not a folder"]
     if st.st_uid != os.geteuid():
         return [f"{path}: not owned by root"]
-    dfd = os.open(path, _DIR_FLAGS)
+    dfd = os.open(path, _dir_flags())
     try:
         lock = _open_lock(dfd, path)
         left: list[str] = []
