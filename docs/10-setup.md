@@ -9,9 +9,9 @@ Related: [scope](00-scope.md) · [API](20-api.md) · [decisions](30-decisions.md
 | Component | Version | Notes |
 |---|---|---|
 | Host OS | Linux with KVM | `/dev/kvm` must exist and be accessible |
-| Architecture | aarch64 | The only architecture verified so far |
+| Architecture | aarch64 or x86_64 | Both verified under nested virtualization; not yet on bare metal |
 | Firecracker | v1.18.0 | Single static binary, used with its jailer |
-| Guest kernel | 6.1 LTS, `CONFIG_VMGENID=y` | Must support VMGenID through device tree; see below |
+| Guest kernel | 6.1 LTS, `CONFIG_VMGENID=y` | On aarch64 it must support VMGenID through device tree; see below |
 | Guest root filesystem | Alpine 3.20 + Python 3, ext4 | Built by `emberpool setup`; no Docker needed |
 | Python (host) | 3.12+ | Managed with `uv` |
 | Host tools | `iproute2`, `nftables`, `curl`, `e2fsprogs` | |
@@ -71,7 +71,7 @@ Use a 6.1 kernel from Firecracker's CI artifacts. On aarch64 the file is a PE-fo
 file ~/fc/Image     # Linux kernel ARM64 boot executable Image
 ```
 
-**VMGenID is required.** Every sandbox resumes from the same snapshot, and VMGenID is what makes the guest kernel reseed its random number generator on restore. On aarch64, Firecracker exposes VMGenID through device tree. Upstream Linux only added device-tree support to the VMGenID driver in later kernels; the Firecracker CI 6.1 build (verified on `6.1.188`) carries it. Check any kernel before using it:
+**VMGenID is required.** Every sandbox resumes from the same snapshot, and VMGenID is what makes the guest kernel reseed its random number generator on restore. On x86_64, Firecracker exposes VMGenID through ACPI, which the driver has long supported. On aarch64, Firecracker exposes it through device tree. Upstream Linux only added device-tree support to the VMGenID driver in later kernels; the Firecracker CI 6.1 build (verified on `6.1.188`) carries it. Check any kernel before using it:
 
 1. The kernel was built with `CONFIG_VMGENID=y`.
 2. Inside a booted guest, `ls /sys/bus/platform/drivers/vmgenid` lists a device such as `801ffff0.vmgenid`.
@@ -187,7 +187,7 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 ### 1. Host
 
 - [ ] Linux with KVM: `/dev/kvm` exists. Bare metal, or a cloud instance type that exposes KVM (a metal instance, or one with nested virtualization enabled). Most ordinary cloud VMs do not.
-- [ ] Architecture checked. aarch64 is the only verified architecture. On x86_64, use an x86_64 guest kernel and image, and pass step 7 in full before going further.
+- [ ] Architecture checked. aarch64 and x86_64 are verified, both only under nested virtualization. `emberpool setup` fetches the guest kernel and image for the host's architecture.
 - [ ] cgroup v2 (the unified hierarchy) mounted at `/sys/fs/cgroup`. The jailer places each VM in a cgroup there.
 - [ ] A dedicated machine, or at least a dedicated pool: one emberpool pool per host. A second pool with the same prefix refuses to start (it cannot take the prefix's lock), and pools with different prefixes still compete for the same uplink addresses and log group.
 - [ ] One process owns the pool. A web server that forks workers (`uvicorn --workers N`, `gunicorn -w N`) creates one pool per worker, and every worker after the first fails to start. Run a single worker process; the pool is async and serves concurrent requests from one event loop. Scale out with more hosts, not more workers.
