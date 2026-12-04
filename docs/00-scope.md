@@ -17,6 +17,7 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
 - **One sandbox per run.** A VM is destroyed after a single run, never reused, so nothing from one run reaches the next.
 - **Network audit trail.** Every DNS query and every connection verdict is recorded on the host and returned with the result.
 - **Default-deny egress.** Code has no network unless the caller allowlists domain names.
+- **Host-controlled file transfer.** Off by default. With a file policy, the caller can send input files with a run and name output files for the host to read back after the VM is killed.
 
 ## How it works
 
@@ -32,7 +33,7 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
 1. **Build once.** At pool startup, boot a template VM from the kernel and root filesystem, wait until the in-guest agent reports ready, then snapshot memory and device state.
 2. **Restore many.** Each sandbox gets a fresh jailer chroot, its own copy of the template's scratch drive on top of the shared read-only root filesystem, and a fresh network namespace, then loads the snapshot. Restored VMs wait idle in the pool.
 3. **Run.** The caller checks out an idle VM, a replacement restore starts in the background, and code goes to the guest over vsock. Results come back the same way.
-4. **Tear down.** The VM is killed, its network namespace deleted, and the trace returned to the caller.
+4. **Tear down.** The VM is killed, the host reads any requested output files from its scratch drive, its network namespace is deleted, and the trace returned to the caller.
 
 ## Trust model
 
@@ -46,6 +47,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 | Network trace is complete | nftables logging and DNS resolver, both on the host | No |
 | Wall-clock timeout | Host kills the VM process | No |
 | Filesystem change list | Host reads the VM's scratch drive after teardown, in userspace, never mounted | Partially; advisory only |
+| File transfer | Host-initiated and host-recorded: the host checks and sends the inputs, reads only the outputs it named from the scratch drive after the kill (userspace, never mounted, size-capped) and computes every manifest | No for what moved and its manifests; output content is written by guest code and untrusted |
 | stdout / stderr accuracy | Agent inside the guest | Yes; convenience only |
 
 ## Networking
@@ -60,7 +62,6 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 - Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
 - A blocking (sync) API. v0.1 is asyncio only.
-- File transfer into or out of the sandbox. Planned for v0.2.
 - Running without root. v0.1 must run as root on the host.
 - Long-lived or interactive sandboxes. A sandbox lives for one run.
 - Non-Linux hosts. Firecracker needs Linux with KVM. On a Mac, run inside a Linux VM with nested virtualization, for development only.
