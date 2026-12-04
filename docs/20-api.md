@@ -22,13 +22,15 @@ Everything else, including modules whose names start with `_`, is internal.
 
 ## Examples
 
-emberpool is not on PyPI yet. Install it from the repository:
+emberpool is on PyPI as a pre-release, so the installer needs to allow pre-releases:
 
 ```
-uv add git+https://github.com/SamarjitDebnath/emberpool
+pip install --pre emberpool
+# or, in a uv project:
+uv add --prerelease=allow emberpool
 ```
 
-The host needs Linux with KVM, the Firecracker and jailer binaries, a guest kernel and the guest image (see [setup](10-setup.md)), and the program must run as root. Tell emberpool where the files are with environment variables or a [`Settings`](#settings) object:
+The host needs Linux with KVM, the Firecracker and jailer binaries, a guest kernel and the guest image, and the program must run as root. `sudo emberpool setup` installs all of them and writes a config file that emberpool reads (see [setup](10-setup.md)). To use files of your own instead, tell emberpool where they are with environment variables or a [`Settings`](#settings) object:
 
 ```
 export EMBERPOOL_FIRECRACKER=/opt/fc/firecracker
