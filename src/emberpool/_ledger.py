@@ -35,7 +35,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import fcntl
 import json
 import logging
 import os
@@ -274,7 +273,10 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
-_FLAGS = os.O_CLOEXEC | os.O_NOFOLLOW
+def _flags() -> int:
+    # POSIX-only names, looked up at first use rather than at import, so that
+    # SandboxPool reaches the platform guard on any OS (Windows has neither).
+    return os.O_CLOEXEC | os.O_NOFOLLOW
 
 
 class Ledger:
@@ -309,8 +311,10 @@ class Ledger:
         if not base.is_absolute():
             raise ValueError(f"ledger base must be absolute: {base}")
         lock_path = base / f"{prefix}.ledger.lock"
+        import fcntl  # POSIX only; imported here for the reason in _flags()
+
         for _ in range(8):
-            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | _FLAGS, 0o600)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | _flags(), 0o600)
             try:
                 st = _check_own_file(fd, lock_path)
                 try:
@@ -344,7 +348,7 @@ class Ledger:
 
     def _read_stale(self) -> None:
         try:
-            fd = os.open(self.path, os.O_RDONLY | _FLAGS)
+            fd = os.open(self.path, os.O_RDONLY | _flags())
         except FileNotFoundError:
             return
         except OSError as e:
@@ -437,7 +441,7 @@ class Ledger:
             self._fd = None
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self._tmp_path)
-        fd = os.open(self._tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _FLAGS, 0o600)
+        fd = os.open(self._tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _flags(), 0o600)
         try:
             _write_all(fd, b"".join(e.to_line("add") for e in entries))
             os.fsync(fd)
@@ -456,7 +460,7 @@ class Ledger:
         self._require_open()
         if self._fd is None:
             created = not os.path.lexists(self.path)
-            self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _FLAGS, 0o600)
+            self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _flags(), 0o600)
             try:
                 _check_own_file(self._fd, self.path)
                 if created:

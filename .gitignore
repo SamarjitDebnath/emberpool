@@ -233,3 +233,6 @@ prompts/
 
 # Per-machine make settings (DEV_VM)
 Makefile.local
+
+# Benchmark results (bench/run.py)
+bench/results/
