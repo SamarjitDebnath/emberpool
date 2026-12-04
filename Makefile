@@ -44,12 +44,18 @@ PYTEST_ARGS ?=
 CODE    ?= print(1 + 1)
 NETWORK ?= deny
 TIMEOUT ?= 30
+# Benchmark: scenario (smoke or full), extra bench.run arguments, and the host lock
+# that serialises every VM-booting command on a shared dev VM.
+SCENARIO   ?= smoke
+BENCH_ARGS ?=
+VM_LOCK    ?= /tmp/ep-vm.lock
 
 # Single-quote a value for the shell, escaping any single quotes inside it.
 quote = '$(subst ','\'',$(1))'
 
 # Targets that need Linux with KVM (directly or through a dependency).
-LINUX_GOALS := setup check teardown firecracker rootfs vm-test test-all run firewall-show firewall-allow leftovers
+LINUX_GOALS := setup check teardown firecracker rootfs vm-test test-all run firewall-show firewall-allow leftovers \
+               bench bench-smoke
 GOALS       := $(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))
 DELEGATE    := $(if $(filter-out Linux,$(OS)),$(if $(strip $(DEV_VM)),$(filter $(LINUX_GOALS),$(GOALS))))
 
@@ -65,7 +71,7 @@ $(wordlist 2,100,$(GOALS)): ; @:
 else
 
 .PHONY: help setup check teardown install linux-only firecracker rootfs test vm-test test-all run \
-        firewall-show firewall-allow leftovers clean distclean
+        firewall-show firewall-allow leftovers bench bench-locked bench-smoke clean distclean
 
 help: ## List targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -126,6 +132,20 @@ test-all: linux-only ## Every test, as root
 
 run: linux-only ## Run CODE in a fresh sandbox, as root: make run CODE='print(2)' NETWORK=allow:pypi.org
 	$(SUDO_UV) env $(EP_ENV) python scripts/run.py $(call quote,$(CODE)) $(call quote,$(NETWORK)) $(call quote,$(TIMEOUT))
+
+# --- Benchmark ---------------------------------------------------------------
+
+bench: linux-only install ## Benchmark as root under VM_LOCK: make bench SCENARIO=full (full: bare metal only)
+	flock $(VM_LOCK) $(MAKE) --no-print-directory bench-locked
+
+# The run and its leftover check, both inside the lock so another stream's VMs
+# are neither started during the run nor reported as this run's leftovers.
+bench-locked: linux-only
+	$(SUDO_UV) env $(EP_ENV) python -m bench.run --scenario $(call quote,$(SCENARIO)) $(BENCH_ARGS)
+	@$(MAKE) --no-print-directory leftovers
+
+bench-smoke: ## Check the benchmark harness end to end (pool size 4, 50 runs; not a benchmark)
+	@$(MAKE) --no-print-directory bench SCENARIO=smoke
 
 # --- Host firewall (Docker hosts) --------------------------------------------
 
