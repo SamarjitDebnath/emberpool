@@ -1,0 +1,74 @@
+name: Bench (development, not a benchmark)
+
+# Runs the benchmark harness's smoke scenario on a GitHub-hosted x64 runner.
+# Hosted runners are virtual machines, so /dev/kvm is nested virtualization:
+# the results are development measurements and the report labels them
+# "not a benchmark". x86_64 is otherwise unverified; this job is also the first
+# place emberpool boots VMs on x86_64. Started by hand only.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/bench.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Host has KVM
+        run: |
+          ls -l /dev/kvm
+          systemd-detect-virt || true
+
+      - name: Host tools
+        run: sudo apt-get install -y --no-install-recommends nftables e2fsprogs iproute2
+
+      # The runner has Docker, and emberpool refuses to start unless DOCKER-USER
+      # lets its uplinks through. This changes only this throwaway runner.
+      - name: Let the pool's uplinks through Docker's firewall
+        run: |
+          if sudo iptables -S DOCKER-USER >/dev/null 2>&1; then
+            sudo iptables -I DOCKER-USER -i ep-h+ -j ACCEPT
+            sudo iptables -I DOCKER-USER -o ep-h+ -j ACCEPT
+          fi
+
+      - run: uv sync --locked
+
+      - name: emberpool setup and check
+        run: |
+          sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m emberpool.cli setup
+          sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m emberpool.cli check
+
+      - name: Benchmark harness, smoke scenario
+        run: sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m bench.run --scenario smoke
+
+      - name: Report
+        if: always()
+        run: |
+          for f in bench/results/*.md; do
+            [ -e "$f" ] || continue
+            cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            cat "$f"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: bench-results
+          path: bench/results/
+          if-no-files-found: warn
