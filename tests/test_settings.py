@@ -258,3 +258,84 @@ async def test_pool_start_failure_leaves_real_backends(monkeypatch, env, tmp_pat
             pass
     assert stub.exited == 1
     assert stub.engine.leaks() == [] and stub.netpolicy.leaks() == []
+
+
+# -- saved templates in the real-backend path ------------------------------------
+
+
+class SpyStore:
+    """A template store that records what the pool does with it."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.calls: list[str] = []
+
+    async def load(self, slot: int):
+        self.calls.append(f"load {slot}")
+        return None
+
+    async def save(self, slot: int, template):
+        self.calls.append(f"save {slot}")
+        raise OSError("spy: cross-device link")  # the pool serves unsaved
+
+    async def discard(self, slot: int) -> None:
+        self.calls.append(f"discard {slot}")
+
+    async def close(self) -> None:
+        self.calls.append("close")
+
+
+def test_settings_store_is_the_file_store_in_template_dir(env, tmp_path):
+    from emberpool._tstore import FileTemplateStore
+
+    env["EMBERPOOL_TEMPLATE_DIR"] = str(tmp_path / "saved")
+    s = Settings().resolve(env)
+    store = _wiring.settings_store(s)
+    assert isinstance(store, FileTemplateStore)
+    assert store.dir == tmp_path / "saved" and store.settings == s
+    assert not (tmp_path / "saved").exists()  # no I/O before first use
+    with pytest.raises(ValueError):
+        _wiring.settings_store(Settings())
+
+
+async def test_pool_uses_and_closes_the_settings_store(monkeypatch, env, tmp_path):
+    stub = Stub(tmp_path)
+    spies: list[SpyStore] = []
+    monkeypatch.setattr(_wiring, "settings_backends", stub.cm)
+    monkeypatch.setattr(_wiring, "settings_store", lambda s: spies.append(SpyStore(s)) or spies[-1])
+    env["EMBERPOOL_TEMPLATE_DIR"] = str(tmp_path / "saved")
+    pool = SandboxPool(1, settings=Settings().resolve(env))
+    (spy,) = spies
+    assert spy.settings.template_dir == tmp_path / "saved"
+    assert spy.calls == []  # nothing before enter
+    async with pool:
+        assert spy.calls == ["load 0", "save 0"]
+        r = await pool.run("x", 5)  # a failed save leaves the unsaved template serving
+        assert r.exit_code == 0
+    assert spy.calls[-1] == "close" and spy.calls.count("close") == 1
+    assert stub.exited == 1
+
+
+async def test_pool_closes_the_settings_store_when_start_fails(monkeypatch, env, tmp_path):
+    for fail_backends in (True, False):
+        stub = Stub(tmp_path / str(fail_backends), fail=fail_backends)
+        (tmp_path / str(fail_backends)).mkdir()
+        stub.engine.vmgenid_ok = False
+        spies: list[SpyStore] = []
+        monkeypatch.setattr(_wiring, "settings_backends", stub.cm)
+        monkeypatch.setattr(_wiring, "settings_store", lambda s: spies.append(SpyStore(s)) or spies[-1])
+        pool = SandboxPool(1, settings=Settings().resolve(env))
+        with pytest.raises(IsolationError):
+            async with pool:
+                pass
+        assert spies[0].calls[-1] == "close"
+        assert stub.engine.leaks() == [] and stub.netpolicy.leaks() == []
+
+
+async def test_explicit_backends_get_no_file_store(tmp_path):
+    from emberpool._tstore import NullStore
+
+    pool = SandboxPool(
+        1, _engine=FakeEngine(), _netpolicy=FakeNetPolicy(), _exec=FakeExecClient(), _workdir=tmp_path
+    )
+    assert isinstance(pool._store, NullStore) and pool._own_store is None

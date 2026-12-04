@@ -16,7 +16,7 @@ Lifecycle:
     exit    stop restores, the reaper and any template rebuild, destroy
             every VM the pool still holds, remove the template files the
             pool built, stop the dispatcher, remove the work directory if
-            the pool made it.
+            the pool made it, release the template store.
 
 Two modes. Fixed (`size`): every checkout starts one replacement restore, so
 `size` VMs stay ready and checked-out VMs are extra. Elastic (`max_size`):
@@ -41,6 +41,13 @@ template. A TemplateStore (internal `_store`, see emberpool._tstore) keeps
 the template between pool starts in slot 0; files of a stored template
 belong to the store and are never removed by the pool.
 
+File transfer (only with a FilePolicy, `files=`): run() checks the input
+files and output paths against the policy before a VM is taken
+(emberpool._files.check_request; ValueError, no VM used), pushes the inputs
+in the exec request, and reads the named outputs from the scratch drive
+after the kill and before cleanup (Engine.read_outputs), also when the run
+timed out or the agent failed. Manifests are computed on the host.
+
 With a tracer (trace.TraceWriter, internal `_tracer`), each VM's network is
 registered with it before the VM is restored, and its trace is finished after
 the kill and before the network is torn down. The tracer then owns
@@ -62,17 +69,18 @@ import math
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Literal, Protocol, Self, TypeVar
 
+from emberpool import _files
 from emberpool._names import new_vm_id
 from emberpool._protocol import MAX_CODE_BYTES, MAX_TIMEOUT
 from emberpool._settings import Settings
-from emberpool._tstore import NullStore, TemplateStore
+from emberpool._tstore import FileTemplateStore, NullStore, TemplateStore
 from emberpool._types import (
     MAX_UPLINKS,
     ConnEvent,
@@ -80,9 +88,11 @@ from emberpool._types import (
     Event,
     ExecError,
     ExecResult,
+    FilePolicy,
     IsolationError,
     NetHandle,
     NetworkPolicy,
+    OUTPUT_REFUSALS,
     PoolExhausted,
     PoolStats,
     Result,
@@ -272,6 +282,14 @@ class _VM:
     registered: bool = False
     report: _TraceReport | None = None
     tmpl: _Tmpl | None = None
+    # Output paths the run asked for, and what the host read after the kill.
+    out_paths: tuple[str, ...] = ()
+    outputs: dict[str, bytes] = field(default_factory=dict)
+    refused: dict[str, str] = field(default_factory=dict)
+
+
+# Checked input files and output paths of one run (_files.check_request).
+_Inputs = tuple[tuple[str, bytes], ...]
 
 
 class Sandbox:
@@ -295,15 +313,25 @@ class Sandbox:
     def __repr__(self) -> str:
         return f"<Sandbox {self._vm.vm_id}{' used' if self._used else ''}>"
 
-    async def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> Result:
+    async def run(
+        self,
+        code: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        files: Mapping[str, bytes] | None = None,
+        outputs: Sequence[str] | None = None,
+    ) -> Result:
         """Run `code` in the guest with a wall-clock limit of `timeout` seconds
         (default 30), enforced by the host killing the VM. The VM is destroyed
-        afterwards."""
+        afterwards. `files` and `outputs` as for SandboxPool.run; they are
+        checked before the VM is used."""
         _check_code(code)
         _check_timeout(timeout)
-        return await self._run(code, timeout)
+        inputs, paths = _files.check_request(self._pool._file_policy, files, outputs)
+        return await self._run(code, timeout, inputs, paths)
 
-    async def _run(self, code: str, timeout: float) -> Result:
+    async def _run(
+        self, code: str, timeout: float, inputs: _Inputs = (), paths: tuple[str, ...] = ()
+    ) -> Result:
         if self._used:
             raise RuntimeError("a Sandbox runs code only once")
         self._used = True
@@ -311,6 +339,8 @@ class Sandbox:
         pool = self._pool
         if vm.handle is None or vm.destroy_task is not None:
             raise RuntimeError("sandbox is no longer available")
+        # Read by the destroy task after the kill, whoever starts it.
+        vm.out_paths = paths
 
         reply: ExecResult | None = None
         timed_out = False
@@ -318,7 +348,11 @@ class Sandbox:
         try:
             try:
                 async with asyncio.timeout(timeout):
-                    reply = await pool._exec.run(vm.handle.vsock_path, code, max(timeout, 0.001))
+                    t = max(timeout, 0.001)
+                    if inputs:
+                        reply = await pool._exec.run(vm.handle.vsock_path, code, t, files=dict(inputs))
+                    else:
+                        reply = await pool._exec.run(vm.handle.vsock_path, code, t)
             except TimeoutError:
                 timed_out = True
             except ExecError as exc:
@@ -329,9 +363,17 @@ class Sandbox:
             await _shielded(pool._destroy(vm))
 
         trace = pool._trace_of(vm)
+        # Host-recorded, whatever happened to the run: what was sent, and
+        # what the host read from the scratch drive after the kill.
+        transfer: dict[str, Any] = {
+            "files_in": _files.manifest(inputs),
+            "files_out": _files.manifest(vm.outputs.items()),
+            "outputs": vm.outputs,
+            "outputs_refused": vm.refused,
+        }
         if timed_out:
             return Result(
-                "", "", NO_RESULT_EXIT_CODE, True, trace, vm.file_changes, ERROR_TIMEOUT
+                "", "", NO_RESULT_EXIT_CODE, True, trace, vm.file_changes, ERROR_TIMEOUT, **transfer
             )
         if agent_failed or not isinstance(reply, ExecResult):
             return Result(
@@ -342,8 +384,11 @@ class Sandbox:
                 trace,
                 vm.file_changes,
                 ERROR_AGENT,
+                **transfer,
             )
-        return Result(reply.stdout, reply.stderr, reply.exit_code, False, trace, vm.file_changes)
+        return Result(
+            reply.stdout, reply.stderr, reply.exit_code, False, trace, vm.file_changes, **transfer
+        )
 
 
 class SandboxPool:
@@ -380,6 +425,17 @@ class SandboxPool:
     and its probe VM are short-lived and not counted against `max_size`.
     Template age counts from when this pool started serving it.
 
+    Saved templates: with the real backends, the template is saved in
+    `settings.template_dir` and the next pool start restores from it after
+    the store has checked it still matches this host and these settings and
+    its files are intact; one that fails is never used, and a fresh one is
+    built. A store that cannot save leaves the pool serving its template
+    unsaved (logged).
+
+    `files`, a FilePolicy, turns on file transfer (default None: off). With
+    it, run() takes input `files` and output paths `outputs`, as far as the
+    policy allows.
+
     The keyword arguments starting with an underscore are internal (tests and
     engine wiring) and not part of the public API.
     """
@@ -404,6 +460,7 @@ class SandboxPool:
         refill_concurrency: int | None = _UNSET,
         idle_ttl: float | None = _UNSET,
         template_max_age: float | None = None,
+        files: FilePolicy | None = None,
         _engine: Engine | None = None,
         _netpolicy: NetPolicy | None = None,
         _exec: ExecClient | None = None,
@@ -453,6 +510,9 @@ class SandboxPool:
             )
             self._ttl = _check_idle_ttl(DEFAULT_IDLE_TTL if idle_ttl is _UNSET else idle_ttl)
         self._max_age = _check_max_age(template_max_age)
+        if files is not None and not isinstance(files, FilePolicy):
+            raise TypeError("files must be an emberpool.FilePolicy or None")
+        self._file_policy: FilePolicy | None = files
         self._policy = NetworkPolicy.parse(network)
         given = (_engine, _netpolicy, _exec)
         # Guest memory size, when known (real backends): space a build needs.
@@ -461,6 +521,8 @@ class SandboxPool:
         # anything exists, so a bad path fails without side effects.
         self._backends: AbstractAsyncContextManager[Any] | None = None
         self._stack: contextlib.AsyncExitStack | None = None
+        # A store the pool made itself (real backends), closed at exit.
+        own_store: FileTemplateStore | None = None
         if all(g is None for g in given) and _tracer is None and _workdir is None:
             from emberpool import _wiring  # the real backends; tests pass fakes instead
 
@@ -469,6 +531,9 @@ class SandboxPool:
             resolved = (settings or Settings()).resolve()
             self._memory_mib = resolved.memory_mib
             self._backends = _wiring.settings_backends(resolved)
+            if _store is None:
+                # No I/O here: the store opens its folder on first use.
+                own_store = _wiring.settings_store(resolved)
         elif any(g is None for g in given):
             raise TypeError("internal: pass all of _engine, _netpolicy and _exec, or none")
         elif settings is not None:
@@ -480,7 +545,10 @@ class SandboxPool:
         self._given_workdir = _workdir
         self._workdir: Path | None = None
         self._made_workdir = False
-        self._store: TemplateStore = NullStore() if _store is None else _store
+        self._own_store = own_store
+        self._store: TemplateStore = (
+            _store if _store is not None else own_store if own_store is not None else NullStore()
+        )
 
         self._state: _State = "new"
         # The template restores use.
@@ -576,21 +644,35 @@ class SandboxPool:
     ) -> None:
         await _shielded(self._shutdown())
 
-    async def run(self, code: str, timeout: float = DEFAULT_TIMEOUT) -> Result:
+    async def run(
+        self,
+        code: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        files: Mapping[str, bytes] | None = None,
+        outputs: Sequence[str] | None = None,
+    ) -> Result:
         """Run `code` in a fresh VM and return its Result.
 
-        `timeout` (default 30 seconds) is one wall-clock deadline covering both
-        the wait for a ready VM and the run itself. If no VM becomes free
-        before the deadline, PoolExhausted (a TimeoutError) is raised and no
-        code ran. If the deadline passes during the run, the host kills the VM
-        and the Result has timed_out=True.
+        `timeout` (default 30 seconds) is one wall-clock deadline covering the
+        wait for a ready VM, sending the input files and the run itself. If no
+        VM becomes free before the deadline, PoolExhausted (a TimeoutError) is
+        raised and no code ran. If the deadline passes during the run, the
+        host kills the VM and the Result has timed_out=True.
+
+        File transfer needs a pool created with a FilePolicy. `files` maps
+        relative paths to bytes, written under the run's in/ folder before
+        the code starts. `outputs` lists relative paths under its out/
+        folder, read by the host from the VM's scratch drive after the VM is
+        killed (also after a timeout or agent failure). Both are checked
+        against the policy before a VM is taken: ValueError, no VM used.
         """
         _check_code(code)
         timeout = _check_timeout(timeout)
+        inputs, paths = _files.check_request(self._file_policy, files, outputs)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         async with self.checkout(timeout) as sandbox:
-            return await sandbox._run(code, deadline - loop.time())
+            return await sandbox._run(code, deadline - loop.time(), inputs, paths)
 
     def checkout(self, timeout: float) -> AbstractAsyncContextManager[Sandbox]:
         """Check out one ready VM as a Sandbox, waiting up to `timeout` seconds
@@ -696,10 +778,16 @@ class SandboxPool:
             await asyncio.to_thread(shutil.rmtree, self._workdir, True)
 
         # Real backends last: the trace reader, network table and namespaces,
-        # and the template folder outlive every VM.
-        if self._stack is not None:
-            stack, self._stack = self._stack, None
-            await stack.aclose()
+        # and the template folder outlive every VM. The store's lock goes
+        # whatever happens to them.
+        try:
+            if self._stack is not None:
+                stack, self._stack = self._stack, None
+                await stack.aclose()
+        finally:
+            if self._own_store is not None:
+                store, self._own_store = self._own_store, None
+                await store.close()
 
     # ------------------------------------------------------------------
     # Checkout and waiting
@@ -1131,6 +1219,37 @@ class SandboxPool:
             log.error("vm %s: %s failed: %r", vm.vm_id, what, exc)
             return False, None
 
+    def _take_outputs(self, vm: _VM, got: object) -> None:
+        """Keep what read_outputs returned, if it has the promised shape:
+        content or a fixed reason for requested paths only, never both. On
+        anything else no output is kept and the run reports none."""
+        try:
+            if not isinstance(got, tuple) or len(got) != 2:
+                raise TypeError("not an (outputs, refused) pair")
+            outputs, refused = got
+            if not isinstance(outputs, Mapping) or not isinstance(refused, Mapping):
+                raise TypeError("outputs and refused must be mappings")
+            asked = set(vm.out_paths)
+            if not set(outputs) <= asked or not set(refused) <= asked or set(outputs) & set(refused):
+                raise ValueError("paths that were not asked for, or both read and refused")
+            kept: dict[str, bytes] = {}
+            why: dict[str, str] = {}
+            for path in vm.out_paths:  # in the order asked
+                if path in outputs:
+                    data = outputs[path]
+                    if not isinstance(data, bytes):
+                        raise TypeError("output content must be bytes")
+                    kept[path] = data
+                elif path in refused:
+                    reason = refused[path]
+                    if reason not in OUTPUT_REFUSALS:
+                        raise ValueError("refusal reason not allowed")
+                    why[path] = reason
+        except (TypeError, ValueError) as exc:
+            log.error("vm %s: read_outputs returned a bad result: %s", vm.vm_id, exc)
+            return
+        vm.outputs, vm.refused = kept, why
+
     async def _destroy_steps(self, vm: _VM) -> None:
         released = True
         if vm.handle is not None:
@@ -1139,6 +1258,15 @@ class SandboxPool:
                 ok, changes = await self._step("list_changes", vm, self._engine.list_changes(vm.handle))
                 if ok and isinstance(changes, tuple) and all(isinstance(c, str) for c in changes):
                     vm.file_changes = changes
+                if vm.out_paths and self._file_policy is not None:
+                    # After the kill, before cleanup removes the scratch drive.
+                    ok, got = await self._step(
+                        "read_outputs",
+                        vm,
+                        self._engine.read_outputs(vm.handle, vm.out_paths, self._file_policy),
+                    )
+                    if ok:
+                        self._take_outputs(vm, got)
                 if vm.net is not None:
                     # The VM can send nothing more: wait for its last DNS events.
                     await self._step("net drain", vm, self._net.drain(vm.net))

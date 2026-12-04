@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from emberpool import SandboxPool, Settings
+from emberpool import FilePolicy, FileRecord, SandboxPool, Settings
 from emberpool._firecracker import FirecrackerConfig
 from emberpool._jailer import CGROUP_ROOT, JailerConfig, vmm_cgroups
 from emberpool._names import run_command
@@ -349,6 +350,8 @@ async def settings(engine_config: FirecrackerConfig, test_prefix: str) -> AsyncI
     await skip_unless_forward_open(test_prefix, test_prefix)
     jail = engine_config.jailer
     yield Settings(
+        # Saved templates next to the jails: same filesystem, removed with them.
+        template_dir=jail.chroot_base.parent / "templates",
         firecracker=jail.firecracker_bin,
         jailer=jail.jailer_bin,
         kernel=engine_config.kernel_path,
@@ -396,3 +399,54 @@ async def test_concurrent_runs_on_pool_of_two(settings):
     outputs = [r.stdout for r in results]
     assert len(set(outputs)) == len(outputs)  # fresh VM and fresh random state per run
     assert engine.tracked() == []  # type: ignore[attr-defined]
+
+
+FILES_CODE = """
+import pathlib
+data = pathlib.Path("in/data/numbers.txt").read_bytes()
+total = sum(int(n) for n in data.split())
+pathlib.Path("out/report").mkdir()
+pathlib.Path("out/report/sum.txt").write_text(f"{total}\\n")
+print(total)
+"""
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+async def test_files_and_saved_templates(settings):
+    """An elastic pool with a FilePolicy both ways and network deny: a run
+    gets an input file and writes an output, and its Result carries both
+    manifests and the bytes. The template is saved; a second pool start
+    restores from the saved copy instead of building one."""
+    policy = FilePolicy(inbound=True, outbound=True)
+    data = b"1 2 3 4 5\n"
+    tdir = settings.template_dir
+    assert tdir is not None
+    for start in ("built", "loaded"):
+        async with SandboxPool(max_size=2, min_size=1, settings=settings, files=policy) as pool:
+            engine = pool._engine
+            tmpl = pool._tmpl
+            assert tmpl is not None and tmpl.owned_dir is None  # serving the store's copy
+            assert pool._tmpl_gen == (1 if start == "built" else 0), start
+            assert tmpl.template.state_path.parent == tdir / "slot-0"
+            r = await pool.run(
+                FILES_CODE, 120,
+                files={"data/numbers.txt": data},
+                outputs=["report/sum.txt", "absent.txt"],
+            )
+            assert r.exit_code == 0 and r.error is None, r.stderr
+            assert r.stdout == "15\n"
+            assert r.files_in == (FileRecord("data/numbers.txt", len(data), _sha(data)),)
+            assert dict(r.outputs) == {"report/sum.txt": b"15\n"}
+            assert r.files_out == (FileRecord("report/sum.txt", 3, _sha(b"15\n")),)
+            assert dict(r.outputs_refused) == {"absent.txt": "missing"}
+            # The fixed working directory shows up in the advisory change list.
+            for path in ("/tmp/ep-run", "/tmp/ep-run/main.py", "/tmp/ep-run/out"):
+                assert path in r.file_changes, r.file_changes
+            assert "/tmp/ep-run/out/report/sum.txt" in r.file_changes
+            # Network stays denied.
+            assert all(getattr(e, "verdict", "dropped") == "dropped" for e in r.trace)
+        assert engine.tracked() == []  # type: ignore[attr-defined]
+        assert (tdir / "slot-0" / "manifest.json").is_file()
