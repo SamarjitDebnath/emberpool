@@ -16,12 +16,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bench.stats import footprint, per_item, rate, summarize
+from bench.memory import HOST_BASELINES
+from bench.stats import BELOW_NOISE, footprint, host_used_per_vm, per_item, rate, summarize
 
-# Written by bench.run. /2 added idle memory per size ("memory"); /1 files
-# still load and render, with n/a for the memory columns.
-SCHEMA = "emberpool-bench/2"
-READABLE_SCHEMAS = ("emberpool-bench/1", SCHEMA)
+# Written by bench.run. /2 added idle memory per size ("memory"); /3 samples
+# MemAvailable several times per reading, applies the noise rule and compares
+# the after-runs reading with a baseline taken after shutdown. /1 and /2 files
+# still load and render (/1 with n/a for the memory columns).
+SCHEMA = "emberpool-bench/3"
+READABLE_SCHEMAS = ("emberpool-bench/1", "emberpool-bench/2", SCHEMA)
+LEGACY_HOST_NOTE = (
+    "This file predates emberpool-bench/3: host memory used per VM comes from single "
+    "MemAvailable readings with no noise estimate, against the before-pool baseline."
+)
 NESTED_LABEL = "Development VM, nested virtualization: not a benchmark"
 UNKNOWN_NOTE = "Virtualization could not be ruled out on this host, so it is treated as nested."
 FORCED_NOTE = "The full scenario was forced on a virtualized host."
@@ -80,22 +87,44 @@ def _int_list(value: Any) -> list[int]:
 
 
 def idle_memory(size: dict[str, Any], point: str) -> dict[str, Any]:
-    """PSS footprint (n, p50, max, sum) and host memory used per VM for one
-    idle measurement of one size. Empty values for files without memory."""
+    """PSS footprint (n, p50, max, sum) and the host memory used per VM, as
+    table cells, for one idle measurement of one size. Empty values for files
+    without memory.
+
+    From schema /3 the host figure is recomputed from the raw MemAvailable
+    readings with the noise rule (stats.host_used_per_vm). A /2 file has one
+    reading each and no noise estimate: its figure is shown as it was, and
+    `legacy` is set so the report says so.
+    """
     mem = size.get("memory")
     mem = mem if isinstance(mem, dict) else {}
     snap = mem.get(point)
     snap = snap if isinstance(snap, dict) else {}
     listed = snap.get("listed")
-    before, after = mem.get("mem_available_before_bytes"), snap.get("mem_available_bytes")
+    vms = listed if isinstance(listed, int) and not isinstance(listed, bool) else None
+    host_cell, noise_cell, legacy = "n/a", "n/a", False
+    if "mem_available_before_bytes" in mem:  # schema /2
+        before, after = mem.get("mem_available_before_bytes"), snap.get("mem_available_bytes")
+        legacy = True
+        host_cell = _mib(
+            per_item(
+                before if isinstance(before, int) else None,
+                after if isinstance(after, int) else None,
+                vms or 0,
+            )
+        )
+    else:
+        figure = host_used_per_vm(mem.get(HOST_BASELINES[point]), snap.get("mem_available"), vms or 0)
+        if figure is not None:
+            per_vm = figure["per_vm_bytes"]
+            host_cell = BELOW_NOISE if per_vm == BELOW_NOISE else _mib(per_vm)
+            noise_cell = "±" + _mib(figure["noise_per_vm_bytes"])
     return {
-        "listed": listed if isinstance(listed, int) else None,
+        "listed": vms,
         "pss": footprint(_int_list(snap.get("pss_bytes"))) or {},
-        "host_per_vm": per_item(
-            before if isinstance(before, int) else None,
-            after if isinstance(after, int) else None,
-            listed if isinstance(listed, int) else 0,
-        ),
+        "host": host_cell,
+        "noise": noise_cell,
+        "legacy": legacy,
     }
 
 
@@ -131,7 +160,7 @@ def table(results: dict[str, Any]) -> list[str]:
             f"| {_ms(lat.get('p50'))} | {_ms(lat.get('p99'))} | {_ms(lat.get('min'))} "
             f"| {_ms(lat.get('max'))} | {_ms(res.get('p50'))} | {_ms(res.get('p99'))} "
             f"| {'n/a' if runs_per_s is None else f'{runs_per_s:.1f}'} | {failed} "
-            f"| {_mib(idle['pss'].get('p50'))} | {_mib(idle['host_per_vm'])} |"
+            f"| {_mib(idle['pss'].get('p50'))} | {idle['host']} |"
         )
     return rows
 
@@ -143,8 +172,8 @@ def memory_table(results: dict[str, Any]) -> list[str]:
         return []
     rows = [
         "| Pool size | Idle | VMs measured | Idle memory per VM (PSS) p50 (MiB) | max | sum "
-        "| Host memory used per VM (MiB) |",
-        "|---:|---|---:|---:|---:|---:|---:|",
+        "| Host memory used per VM (MiB) | Noise per VM (MiB) |",
+        "|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
     for size in sizes:
         for point, label in IDLE_POINTS:
@@ -154,9 +183,15 @@ def memory_table(results: dict[str, Any]) -> list[str]:
             rows.append(
                 f"| {size['size']} | {label} | {pss.get('n', 0)} of {listed} "
                 f"| {_mib(pss.get('p50'))} | {_mib(pss.get('max'))} | {_mib(pss.get('sum'))} "
-                f"| {_mib(idle['host_per_vm'])} |"
+                f"| {idle['host']} | {idle['noise']} |"
             )
     return rows
+
+
+def _legacy_host(results: dict[str, Any]) -> bool:
+    return any(
+        idle_memory(size, point)["legacy"] for size in results.get("sizes", []) for point, _ in IDLE_POINTS
+    )
 
 
 def footer(results: dict[str, Any]) -> list[str]:
@@ -206,10 +241,15 @@ def render(results: dict[str, Any], fmt: str = "markdown") -> str:
         lines += mem
         lines.append("")
         lines.append(
-            "Idle memory: PSS of each Firecracker process (smaps_rollup), and the drop in host "
-            "MemAvailable from before the pool started, divided by the VMs running; the main table "
-            "shows the measurement after startup."
+            "Idle memory: PSS of each Firecracker process (smaps_rollup), the headline figure. "
+            "Host memory used per VM: the drop in host MemAvailable (median of several samples) "
+            "from a baseline without the pool, divided by the VMs running; the baseline is taken "
+            "just before the pool starts for the startup row and just after it closes for the "
+            "after-runs row. A drop within the samples' spread is shown as below noise. The main "
+            "table shows the measurement after startup."
         )
+        if _legacy_host(results):
+            lines += ["", LEGACY_HOST_NOTE]
         lines.append("")
     lines += footer(results)
     return "\n".join(lines) + "\n"

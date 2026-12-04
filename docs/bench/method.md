@@ -83,8 +83,21 @@ Leaves out: the VMGenID probe and the network setup of a pool start.
 
 What an idle VM costs the host. Measured twice per pool size, each time with the pool idle and `size` VMs waiting: right after pool startup, before any run, and again after the throughput phase, once every run's replacement has been restored. The harness waits one second before each measurement so the last restored VM reaches the idle queue.
 
-- **Idle memory per VM (PSS).** The `Pss` line of `/proc/<pid>/smaps_rollup` for each Firecracker process of the pool, reported as p50 and max per VM and as a sum over the pool. The results file also keeps `Rss`, `Pss_Anon` and `Pss_File` per VM.
-- **Host memory used per VM.** Host `MemAvailable` from `/proc/meminfo` just before the pool starts, minus `MemAvailable` at the idle measurement, divided by the number of running VMs.
+- **Idle memory per VM (PSS).** The headline figure. The `Pss` line of `/proc/<pid>/smaps_rollup` for each Firecracker process of the pool, reported as p50 and max per VM and as a sum over the pool. The results file also keeps `Rss`, `Pss_Anon` and `Pss_File` per VM.
+- **Host memory used per VM.** The drop in host `MemAvailable` (from `/proc/meminfo`) between a baseline without the pool and the idle measurement, divided by the number of running VMs. A cross-check on PSS, not a replacement for it.
+
+#### Sampling MemAvailable and the noise rule
+
+Every `MemAvailable` reading, baselines included, is 5 samples taken 0.2 s apart (at most 0.8 s per reading). The reading is their median (nearest rank, so always one of the samples), and its spread, max minus min, is recorded as the noise estimate. The results file keeps the raw samples.
+
+The baselines are:
+
+- **After startup:** a reading taken just before the pool starts.
+- **After the timed runs:** a reading taken just after the pool has closed, one second after its shutdown returns. Shutdown happens at that point anyway, so nothing extra is torn down for it. A reading from before the pool started would be stale by then: the harness itself, the resolver and the host's page cache have all moved in the meantime. Comparing with the host a moment later, minus the pool, measures what the pool held at the end and nothing else. If the pool does not close normally there is no baseline and no host figure for that moment; PSS is still reported.
+
+The noise is the two readings' spreads added together. When the change is within it (`|baseline - idle| <= noise`, the same test as per VM after dividing both by the VM count), the per-VM figure is reported as `below noise` in the table and in the results file (`per_vm_bytes`), not as a number. Otherwise the number is shown, negative or not: the raw `delta_bytes` and `noise_bytes` are always kept next to it, and nothing is clamped to zero. The memory table shows the noise per VM next to each figure.
+
+Before schema `emberpool-bench/3`, each figure came from single readings and the after-runs figure was compared with the before-pool baseline. A drop of a few MiB per VM is smaller than how far `MemAvailable` moves on its own over the minutes of a run, so that figure could come out negative even though the VMs still held memory. Old files are rendered as they were, with a note that they have no noise estimate.
 
 The pids come from host facts only: the harness wraps `FirecrackerEngine.restore`, `kill` and `cleanup` as it does for timing (D1), takes the pid from the `VMHandle` each restore returns, and drops it when the VM is killed or cleaned up. Before and after reading `smaps_rollup`, it checks that `/proc/<pid>/cmdline` is still a Firecracker started with `--id <vm_id>`, so a reused pid is never counted. Nothing comes from the guest. Every read is capped in size; a file that is larger than the cap, missing its line, or truncated gives no sample, and a process that exits between listing and reading is counted as gone (the memory table shows `measured of listed`).
 
@@ -103,7 +116,7 @@ Each guest has 512 MiB, but a restore does not copy the snapshot's memory. Firec
 - **Page cache.** The snapshot memory file's pages in the page cache belong to no process. PSS counts only a mapping process's share of them, and `MemAvailable` counts clean page cache as available. Under memory pressure the kernel can drop those pages and the clones then read them from disk again, which costs time, not memory; this harness does not measure that.
 - **Memory a guest touches during a run.** Both measurements are of idle VMs. A run writes to guest memory (a fresh `python3`, the code's own data), each written page becomes the clone's own, and the VM is destroyed right after. The peak of a VM in use is not measured.
 - **KSM.** If kernel same-page merging is enabled on the host, it can merge identical private pages between clones over time, which lowers both numbers. The harness neither enables nor reports it.
-- **Noise in `MemAvailable`.** It is host-wide: anything else that allocates or frees memory during the run, including the harness itself, the host resolver and other processes, moves it. The per-VM value can even be negative. PSS per process is the more precise of the two.
+- **Noise in `MemAvailable`.** It is host-wide: anything else that allocates or frees memory during the run, including the harness itself, the host resolver and other processes, moves it. Sampling and the noise rule keep that noise from being reported as a result, but noise larger than the spread of a few samples (a slow drift, a burst between readings) still gets through. PSS per process is the more precise of the two.
 - The jailer, network namespaces, nftables state and kernel memory per VM, beyond what shows in `MemAvailable`.
 
 ## Recorded with every result
@@ -117,7 +130,7 @@ The results file holds the raw samples, not only summaries, and this host descri
 - `systemd-detect-virt` output, the `hypervisor` CPU flag and the resulting `virtualized` value.
 - The scenario, pool settings (vCPUs, memory), run timeout and network policy.
 
-The results file's `schema` is `emberpool-bench/2` since idle memory was added (a `memory` object per size). `bench.report` still reads `emberpool-bench/1` files and shows `n/a` in the memory columns.
+The results file's `schema` is `emberpool-bench/3`. `/2` added idle memory (a `memory` object per size); `/3` made each `MemAvailable` reading a set of samples, added the after-shutdown baseline and the host figure with its noise (`host` on each idle measurement). `bench.report` still reads `/1` files (with `n/a` in the memory columns) and `/2` files (as they were, with a note).
 
 ## What the numbers do not tell you
 

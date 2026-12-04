@@ -1,7 +1,8 @@
 """What an idle VM costs the host in memory.
 
 PSS of each Firecracker process from /proc/<pid>/smaps_rollup, and host
-MemAvailable from /proc/meminfo. The parsers are pure and unit-tested; the
+MemAvailable from /proc/meminfo, sampled several times per measurement so
+its noise can be told from a real change. The parsers are pure and unit-tested; the
 readers are bounded and treat a process that exits between listing and
 reading as gone. Pids come from the VMHandle the engine's restore returned
 (host facts), never from the guest. See docs/bench/method.md.
@@ -9,11 +10,14 @@ reading as gone. Pids come from the VMHandle the engine's restore returned
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
+
+from bench.stats import host_used_per_vm, reading
 
 PROC = Path("/proc")
 MAX_SMAPS_ROLLUP = 16 * 1024  # a few hundred bytes in practice
@@ -107,12 +111,38 @@ def mem_available(proc: Path = PROC) -> int | None:
     return None if raw is None else parse_mem_available(raw.decode("ascii", "replace"))
 
 
-def snapshot(vms: Mapping[str, int], proc: Path = PROC) -> dict[str, Any]:
-    """One idle measurement: per-VM smaps_rollup fields for every VM in
-    `vms` (vm_id -> pid) still running, and host MemAvailable.
+MEM_SAMPLES = 5  # MemAvailable readings per measurement
+MEM_SAMPLE_INTERVAL_S = 0.2
+_MAX_SAMPLES = 50
 
-    Lists of samples, one entry per measured VM in the same order; `listed`
-    VMs were tracked, `measured` could still be read.
+
+async def sample_mem_available(
+    count: int = MEM_SAMPLES,
+    interval: float = MEM_SAMPLE_INTERVAL_S,
+    proc: Path = PROC,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> dict[str, Any]:
+    """`count` MemAvailable readings, `interval` seconds apart: the raw
+    samples plus n, median, min and max (see stats.reading), or no summary
+    if none could be read. Bounded: at most (count - 1) * interval seconds."""
+    if not 1 <= count <= _MAX_SAMPLES or not 0 <= interval <= 5:
+        raise ValueError(f"bad sampling: {count} samples, {interval} s apart")
+    samples: list[int] = []
+    for i in range(count):
+        if i:
+            await sleep(interval)
+        value = mem_available(proc)
+        if value is not None:
+            samples.append(value)
+    return {"samples_bytes": samples, **(reading(samples) or {})}
+
+
+def snapshot(vms: Mapping[str, int], proc: Path = PROC) -> dict[str, Any]:
+    """PSS and friends of every VM in `vms` (vm_id -> pid) still running.
+
+    Lists of samples, one entry per measured VM in the same order (the
+    Pss_* split only when the kernel has it); `listed` VMs were tracked,
+    `measured` could still be read.
     """
     out: dict[str, Any] = {
         "listed": len(vms),
@@ -130,5 +160,26 @@ def snapshot(vms: Mapping[str, int], proc: Path = PROC) -> dict[str, Any]:
         for key in ("pss", "rss", "pss_anon", "pss_file"):
             if key in fields:
                 out[f"{key}_bytes"].append(fields[key])
-    out["mem_available_bytes"] = mem_available(proc)
     return out
+
+
+# Which MemAvailable reading each idle measurement is compared with.
+HOST_BASELINES = {
+    "idle_startup": "mem_available_before",  # just before the pool started
+    "idle_after_runs": "mem_available_after_shutdown",  # just after it closed
+}
+
+
+def add_host_figures(mem: dict[str, Any]) -> None:
+    """Set `host` on each idle measurement in a size's `memory` object: what
+    each running VM took from MemAvailable, against that measurement's
+    baseline (HOST_BASELINES), or None if a reading is missing."""
+    for point, baseline in HOST_BASELINES.items():
+        snap = mem.get(point)
+        if not isinstance(snap, dict):
+            continue
+        listed = snap.get("listed")
+        figure = host_used_per_vm(
+            mem.get(baseline), snap.get("mem_available"), listed if isinstance(listed, int) else 0
+        )
+        snap["host"] = None if figure is None else {"baseline": baseline, **figure}

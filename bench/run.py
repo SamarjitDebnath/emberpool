@@ -219,9 +219,12 @@ async def idle_memory(rec: Recorder) -> dict[str, Any]:
 
     Waits IDLE_SETTLE_S so the last restored VM reaches the idle queue and its
     guest settles after resume. The pids are the recorder's, from VMHandles.
+    MemAvailable is sampled after PSS, as several readings.
     """
     await asyncio.sleep(IDLE_SETTLE_S)
-    return memory.snapshot(dict(rec.live))
+    snap = memory.snapshot(dict(rec.live))
+    snap["mem_available"] = await memory.sample_mem_available()
+    return snap
 
 
 async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recorder) -> dict[str, Any]:
@@ -235,7 +238,7 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
     # still in flight when the pool closes land under "shutdown".
     rec.restore_s = out["restore_s"] = {}
     pool = SandboxPool(size=size, network=args.network)
-    mem: dict[str, Any] = {"mem_available_before_bytes": memory.mem_available()}
+    mem: dict[str, Any] = {"mem_available_before": await memory.sample_mem_available()}
     out["memory"] = mem
 
     rec.phase = "startup"
@@ -311,6 +314,12 @@ async def run_size(size: int, sc: Scenario, args: argparse.Namespace, rec: Recor
         await pool.__aexit__(None, None, None)
         out["pool_shutdown_s"] = time.perf_counter() - start
         rec.phase = "idle"
+    # Reached only when the pool ran and closed normally. The baseline for the
+    # after-runs host figure: the same moment minus the pool, which the
+    # shutdown above has just removed (nothing is torn down for it).
+    await asyncio.sleep(IDLE_SETTLE_S)
+    mem["mem_available_after_shutdown"] = await memory.sample_mem_available()
+    memory.add_host_figures(mem)
     out["failure_reasons"] = reasons
     return out
 

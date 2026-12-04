@@ -17,6 +17,12 @@ from bench.report import NESTED_LABEL, SCHEMA, NotABenchmark, render
 
 MIB = 2**20
 
+
+def _reading(median: int, low: int, high: int) -> dict[str, Any]:
+    """A MemAvailable reading as bench.run writes it, in MiB for the test."""
+    samples = [low * MIB, median * MIB, high * MIB]
+    return {"samples_bytes": samples, **(stats.reading(samples) or {})}
+
 # --------------------------------------------------------------------------
 # stats
 # --------------------------------------------------------------------------
@@ -170,20 +176,22 @@ def _results(virtualized: bool | None, **extra: Any) -> dict[str, Any]:
                 "latency_failures": 0,
                 "restore_s": {"startup": [0.5], "latency": [0.004, 0.006], "throughput": [0.009]},
                 "throughput": {"concurrency": 4, "requested": 10, "completed": 9, "failures": 1, "elapsed_s": 3.0},
+                # Spreads of 2 MiB per reading: 4 MiB of noise, 1.0 MiB per VM.
                 "memory": {
-                    "mem_available_before_bytes": 1000 * MIB,
+                    "mem_available_before": _reading(1000, 999, 1001),
                     "idle_startup": {
                         "listed": 4,
                         "measured": 4,
                         "pss_bytes": [40 * MIB, 10 * MIB, 30 * MIB, 20 * MIB],
-                        "mem_available_bytes": 900 * MIB,
+                        "mem_available": _reading(900, 899, 901),  # 100 MiB drop: 25.0 per VM
                     },
                     "idle_after_runs": {
                         "listed": 4,
                         "measured": 3,
                         "pss_bytes": [12 * MIB, 22 * MIB, 32 * MIB],
-                        "mem_available_bytes": 880 * MIB,
+                        "mem_available": _reading(904, 903, 905),  # 1 MiB drop: below noise
                     },
+                    "mem_available_after_shutdown": _reading(905, 904, 906),
                 },
             }
         ],
@@ -470,7 +478,6 @@ def test_snapshot(tmp_path: Path) -> None:
         "rss_bytes": [123456 * 1024, 8192],
         "pss_anon_bytes": [2000 * 1024],
         "pss_file_bytes": [43678 * 1024],
-        "mem_available_bytes": 5000000 * 1024,
     }
 
 
@@ -491,10 +498,71 @@ def test_vm_rollup_process_exits_between_reads(tmp_path: Path, monkeypatch: pyte
     assert calls == ["cmdline", "smaps_rollup", "cmdline"]
 
 
-def test_snapshot_without_vms_or_meminfo(tmp_path: Path) -> None:
+def test_snapshot_without_vms(tmp_path: Path) -> None:
     snap = memory.snapshot({}, tmp_path)
     assert snap["listed"] == 0 and snap["measured"] == 0 and snap["pss_bytes"] == []
-    assert snap["mem_available_bytes"] is None
+
+
+async def test_sample_mem_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    values = iter([5, 9, None, 7, 6])  # one unreadable sample is skipped
+    monkeypatch.setattr(memory, "mem_available", lambda proc: next(values))
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    got = await memory.sample_mem_available(5, 0.2, tmp_path, sleep)
+    assert got == {"samples_bytes": [5, 9, 7, 6], "n": 4, "median": 6, "min": 5, "max": 9}
+    assert slept == [0.2] * 4  # bounded: count - 1 waits
+
+
+async def test_sample_mem_available_none_readable(tmp_path: Path) -> None:
+    async def sleep(s: float) -> None:
+        pass
+
+    assert await memory.sample_mem_available(3, 0.0, tmp_path, sleep) == {"samples_bytes": []}
+
+
+@pytest.mark.parametrize(("count", "interval"), [(0, 0.2), (51, 0.2), (5, -1.0), (5, 6.0)])
+async def test_sample_mem_available_bounds(tmp_path: Path, count: int, interval: float) -> None:
+    with pytest.raises(ValueError):
+        await memory.sample_mem_available(count, interval, tmp_path)
+
+
+async def test_sample_mem_available_reads_meminfo(tmp_path: Path) -> None:
+    (tmp_path / "meminfo").write_text(MEMINFO)
+    got = await memory.sample_mem_available(2, 0.0, tmp_path)
+    assert got["median"] == got["min"] == got["max"] == 5000000 * 1024 and got["n"] == 2
+
+
+def test_add_host_figures_json_shape() -> None:
+    mem = _results(True)["sizes"][0]["memory"]
+    memory.add_host_figures(mem)
+    assert mem["idle_startup"]["host"] == {
+        "baseline": "mem_available_before",
+        "vms": 4,
+        "delta_bytes": 100 * MIB,
+        "noise_bytes": 4 * MIB,
+        "per_vm_bytes": 25 * MIB,
+        "noise_per_vm_bytes": 1 * MIB,
+    }
+    assert mem["idle_after_runs"]["host"] == {
+        "baseline": "mem_available_after_shutdown",
+        "vms": 4,
+        "delta_bytes": 1 * MIB,
+        "noise_bytes": 4 * MIB,
+        "per_vm_bytes": "below noise",
+        "noise_per_vm_bytes": 1 * MIB,
+    }
+    json.dumps(mem)  # stays plain JSON
+
+
+def test_add_host_figures_missing_baseline() -> None:
+    mem = _results(True)["sizes"][0]["memory"]
+    del mem["mem_available_after_shutdown"]  # e.g. the pool did not close normally
+    mem["idle_startup"]["mem_available"] = {"samples_bytes": []}  # nothing readable
+    memory.add_host_figures(mem)
+    assert mem["idle_startup"]["host"] is None and mem["idle_after_runs"]["host"] is None
 
 
 # --------------------------------------------------------------------------
@@ -516,6 +584,52 @@ def test_per_item() -> None:
     assert stats.per_item(1000, 900, 0) is None
 
 
+def test_reading() -> None:
+    assert stats.reading([7, 3, 5, 9, 4]) == {"n": 5, "median": 5, "min": 3, "max": 9}
+    assert stats.reading([4, 2]) == {"n": 2, "median": 2, "min": 2, "max": 4}  # nearest rank: a sample
+    assert stats.reading([1]) == {"n": 1, "median": 1, "min": 1, "max": 1}
+    assert stats.reading([]) is None
+
+
+def _r(median: int, spread: int = 0) -> dict[str, int]:
+    return {"n": 3, "median": median, "min": median, "max": median + spread}
+
+
+@pytest.mark.parametrize(
+    ("baseline", "idle", "expected"),
+    [
+        (_r(1000, 4), _r(900, 6), 25.0),  # drop of 100, noise 10: a number
+        (_r(900, 4), _r(1000, 6), -25.0),  # rise of 100, noise 10: negative, shown as is
+        (_r(1000, 4), _r(990, 6), "below noise"),  # |delta| == noise: below noise
+        (_r(990, 4), _r(1000, 6), "below noise"),  # negative, at the threshold
+        (_r(1000, 4), _r(989, 6), 11 / 4),  # just above the threshold
+        (_r(989, 4), _r(1000, 6), -11 / 4),  # negative, just above
+        (_r(1000, 4), _r(997, 6), "below noise"),  # well inside the noise
+        (_r(1000), _r(1000), "below noise"),  # no spread, no change
+    ],
+)
+def test_host_used_per_vm_noise_rule(baseline: dict[str, int], idle: dict[str, int], expected: Any) -> None:
+    got = stats.host_used_per_vm(baseline, idle, 4)
+    assert got is not None
+    assert got["per_vm_bytes"] == expected
+    assert got["delta_bytes"] == baseline["median"] - idle["median"]  # never clamped or hidden
+    assert got["noise_bytes"] == 10 or (baseline["max"] == baseline["min"] and got["noise_bytes"] == 0)
+
+
+@pytest.mark.parametrize(
+    ("baseline", "idle", "vms"),
+    [
+        (None, _r(1), 4),
+        (_r(1), {"samples_bytes": []}, 4),  # nothing was readable
+        (_r(1), {"median": 1, "min": 2, "max": 3}, 4),  # median outside its spread
+        (_r(1), {"median": True, "min": 0, "max": 1}, 4),
+        (_r(1), _r(1), 0),
+    ],
+)
+def test_host_used_per_vm_rejects(baseline: Any, idle: Any, vms: int) -> None:
+    assert stats.host_used_per_vm(baseline, idle, vms) is None
+
+
 def test_memory_table() -> None:
     text = render(_results(True))
     lines = text.splitlines()
@@ -524,24 +638,57 @@ def test_memory_table() -> None:
     assert "Idle memory per VM (PSS)" in header and "Host memory used per VM" in header
     rows = [line for line in lines if line.startswith("| 4 | after")]
     cells = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
-    # size, when, measured, PSS p50, max, sum, host per VM
+    # size, when, measured, PSS p50, max, sum, host per VM, noise per VM
     assert cells == [
-        ["4", "after startup", "4 of 4", "20.0", "40.0", "100.0", "25.0"],
-        ["4", "after the timed runs", "3 of 4", "22.0", "32.0", "66.0", "30.0"],
+        ["4", "after startup", "4 of 4", "20.0", "40.0", "100.0", "25.0", "±1.0"],
+        ["4", "after the timed runs", "3 of 4", "22.0", "32.0", "66.0", "below noise", "±1.0"],
     ]
+    assert report.LEGACY_HOST_NOTE not in text
+
+
+def test_below_noise_in_main_table() -> None:
+    results = _results(True)
+    results["sizes"][0]["memory"]["idle_startup"]["mem_available"] = _reading(999, 998, 1000)
+    row = next(line for line in render(results).splitlines() if line.startswith("| 4 |"))
+    assert row.endswith("| 20.0 | below noise |")
 
 
 def test_memory_tolerates_bad_values() -> None:
     results = _results(True)
     results["sizes"][0]["memory"] = {
-        "mem_available_before_bytes": "lots",
+        "mem_available_before": "lots",
         "idle_startup": {"listed": "4", "pss_bytes": [1.5, True, "x", MIB]},
         "idle_after_runs": [],
     }
     rows = [line for line in render(results).splitlines() if line.startswith("| 4 | after")]
     assert rows[0].split("|")[3].strip() == "1 of n/a"
-    assert "| 1.0 | 1.0 | 1.0 | n/a |" in rows[0]
-    assert rows[1].count("n/a") == 5
+    assert "| 1.0 | 1.0 | 1.0 | n/a | n/a |" in rows[0]
+    assert rows[1].count("n/a") == 6
+
+
+def _v2_results(virtualized: bool | None) -> dict[str, Any]:
+    """A results file as schema /2 wrote it: single MemAvailable readings."""
+    data = _results(virtualized, schema="emberpool-bench/2")
+    data["sizes"][0]["memory"] = {
+        "mem_available_before_bytes": 1000 * MIB,
+        "idle_startup": {"listed": 4, "measured": 4, "pss_bytes": [20 * MIB] * 4, "mem_available_bytes": 900 * MIB},
+        "idle_after_runs": {"listed": 4, "measured": 4, "pss_bytes": [21 * MIB] * 4, "mem_available_bytes": 1010 * MIB},
+    }
+    return data
+
+
+def test_v2_results_file_still_renders(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    v2 = tmp_path / "v2.json"
+    v2.write_text(json.dumps(_v2_results(True)))
+    assert report.load(v2)["schema"] == "emberpool-bench/2"
+    assert report.main([str(v2)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(NESTED_LABEL)
+    rows = [[c.strip() for c in r.strip("|").split("|")] for r in out.splitlines() if r.startswith("| 4 | after")]
+    # As /2 showed them, the negative one included, with no noise estimate and a note saying so.
+    assert [r[6:] for r in rows] == [["25.0", "n/a"], ["-2.5", "n/a"]]
+    assert report.LEGACY_HOST_NOTE in out
+    assert report.main([str(v2), "--format", "readme"]) == 2
 
 
 def _old_results(virtualized: bool | None) -> dict[str, Any]:
@@ -567,8 +714,8 @@ def test_old_results_file_still_renders(tmp_path: Path, capsys: pytest.CaptureFi
 
 
 def test_schema_is_bumped() -> None:
-    assert SCHEMA == "emberpool-bench/2"
-    assert set(report.READABLE_SCHEMAS) == {"emberpool-bench/1", "emberpool-bench/2"}
+    assert SCHEMA == "emberpool-bench/3"
+    assert set(report.READABLE_SCHEMAS) == {"emberpool-bench/1", "emberpool-bench/2", "emberpool-bench/3"}
 
 
 # --------------------------------------------------------------------------
@@ -633,10 +780,14 @@ async def test_idle_memory_reads_tracked_pids(monkeypatch: pytest.MonkeyPatch) -
         seen.append(vms)
         return {"listed": len(vms)}
 
+    async def fake_sample() -> dict[str, Any]:
+        return {"samples_bytes": [1], "n": 1, "median": 1, "min": 1, "max": 1}
+
     monkeypatch.setattr(run, "IDLE_SETTLE_S", 0.0)
     monkeypatch.setattr(run.memory, "snapshot", fake_snapshot)
+    monkeypatch.setattr(run.memory, "sample_mem_available", fake_sample)
     rec = run.Recorder()
     rec.live = {"a": 1}
-    assert await run.idle_memory(rec) == {"listed": 1}
+    assert await run.idle_memory(rec) == {"listed": 1, "mem_available": await fake_sample()}
     rec.live["b"] = 2
     assert seen == [{"a": 1}]  # a copy, taken at measurement time
