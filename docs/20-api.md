@@ -380,6 +380,53 @@ The trace is returned in `Result.trace`; v0.1 writes no trace file. `Result.trac
 
 The schema is versioned; fields are only added within a major version. A trace written before `complete` existed reads as complete.
 
+## Trace export
+
+To store a run's trace and later prove it was not edited, truncated or reordered, export it as hash-chained JSON lines:
+
+```python
+from emberpool import export_jsonl, verify_jsonl
+
+text = export_jsonl(result.trace, run_id="run-42", key=secret)   # str, one JSON object per line
+...
+check = verify_jsonl(text, run_id="run-42", key=secret)
+if not check.ok:
+    raise RuntimeError(f"trace export failed verification: {check.reason}")
+```
+
+- `export_jsonl(trace, *, run_id, key=None) -> str`
+- `verify_jsonl(text, *, run_id, key=None) -> VerifyResult` with `ok`, `count` (events), `complete` (the trace's own flag) and `reason` (`"ok"` or a fixed failure reason such as `"broken chain"`, `"head mismatch"` or `"hmac mismatch"`).
+
+`run_id` is chosen by the caller and bound into every hash, so an export cannot be passed off as another run's. It is 1 to 128 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit. A `key` is 16 to 1024 bytes. An invalid `run_id` or `key` raises `ValueError` or `TypeError`; the exported text itself never makes `verify_jsonl` raise.
+
+Format `emberpool-trace-export/1`, separate from the trace's own schema. Every line is canonical JSON (sorted keys, no spaces, UTF-8, no NaN) and ends in a newline:
+
+```
+{"schema":"emberpool-trace-export/1"}
+{"event":{...},"hash":"<hex>","prev":"<hex>","seq":0}
+...
+{"complete":true,"count":N,"head":"<hex>","hmac":"<hex>","type":"end"}
+```
+
+Each `event` is the event as it appears in `Trace.to_json()`. With digests as raw 32-byte values:
+
+```
+prev_0   = sha256("emberpool-trace-v1" || run_id)
+hash_n   = sha256(prev_n || canonical({"seq": n, "run_id": run_id, "event": event_n}))
+prev_n+1 = hash_n
+head     = sha256(prev_N || canonical({"type": "end", "count": N, "complete": complete, "run_id": run_id}))
+hmac     = HMAC-SHA256(key, head)        only with a key
+```
+
+`head` is the last link, so it covers every event, its position, the count and the `complete` flag. An incomplete trace exports `"complete":false` and verifies as incomplete; that flag cannot be changed without breaking the head.
+
+What it proves:
+
+- **Without a key** the chain catches damage and edits by anyone who does not recompute it. Anyone can recompute it, so against a deliberate editor keep `head` somewhere they cannot reach, or use a key.
+- **With a key** an edit cannot be hidden without the key. If a key is given, the export must carry a matching `hmac`; if none is given, it must carry none.
+
+`verify_jsonl` treats its input as hostile: total size and line count are bounded, each line must be byte-for-byte canonical, duplicate keys and NaN are rejected, and each event must be a valid trace event. Only the host-recorded trace is exported; guest output never is.
+
 ## Behaviour callers can rely on
 
 - Each `run` gets a fresh VM. Nothing persists between runs.
