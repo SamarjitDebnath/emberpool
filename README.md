@@ -185,7 +185,7 @@ docs/                scope, setup, API, decisions, engineering rules
 
 ## Known limitations
 
-- Single host, one fixed-size pool per host: a second pool on the same host refuses to start. No clustering or persistence between runs.
+- Single host, one fixed-size pool per host: a second pool on the same host refuses to start. This includes web servers that fork workers (`uvicorn --workers 4`, `gunicorn -w 4`): each worker starts its own pool and every worker after the first fails, so run a single worker; the pool is async and one process serves concurrent requests. No clustering or persistence between runs.
 - asyncio only; no blocking API in v0.1.
 - No file transfer into or out of the sandbox yet (planned for v0.2).
 - The file-change list shows end state only and misses files created and then deleted. It relies on the guest flushing its disk before replying, so code in the sandbox can hide changes from it.

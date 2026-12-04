@@ -190,6 +190,7 @@ emberpool is pre-alpha. It has run end to end only on an aarch64 development hos
 - [ ] Architecture checked. aarch64 is the only verified architecture. On x86_64, use an x86_64 guest kernel and image, and pass step 7 in full before going further.
 - [ ] cgroup v2 (the unified hierarchy) mounted at `/sys/fs/cgroup`. The jailer places each VM in a cgroup there.
 - [ ] A dedicated machine, or at least a dedicated pool: one emberpool pool per host. A second pool with the same prefix refuses to start (it cannot take the prefix's lock), and pools with different prefixes still compete for the same uplink addresses and log group.
+- [ ] One process owns the pool. A web server that forks workers (`uvicorn --workers N`, `gunicorn -w N`) creates one pool per worker, and every worker after the first fails to start. Run a single worker process; the pool is async and serves concurrent requests from one event loop. Scale out with more hosts, not more workers.
 - [ ] Host kernel and packages kept patched. The VM boundary is only as strong as KVM and Firecracker on this host.
 
 ### 2. Binaries and images
