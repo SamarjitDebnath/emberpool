@@ -6,6 +6,10 @@ Firecracker microVM sandboxes for AI agent code, with deny-by-default egress and
 
 emberpool is a Python library that gives an AI agent a disposable Linux microVM for each piece of code it runs, and a host-recorded log of what that code tried to do over the network.
 
+![emberpool demo: a sandboxed run reaches pypi.org, a call to example.com and a direct connection to 1.1.1.1 are blocked, and all of it shows up in the host-recorded trace](docs/assets/demo.gif)
+
+*Recorded with [`examples/demo.py`](examples/demo.py) in a development VM. The pool's startup is cut from the recording.*
+
 ```python
 from emberpool import SandboxPool
 
