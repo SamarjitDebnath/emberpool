@@ -22,12 +22,12 @@ Everything else, including modules whose names start with `_`, is internal.
 
 ## Examples
 
-emberpool is on PyPI as a pre-release, so the installer needs to allow pre-releases:
+Install it from PyPI:
 
 ```
-pip install --pre emberpool
+pip install emberpool
 # or, in a uv project:
-uv add --prerelease=allow emberpool
+uv add emberpool
 ```
 
 The host needs Linux with KVM, the Firecracker and jailer binaries, a guest kernel and the guest image, and the program must run as root. `sudo emberpool setup` installs all of them and writes a config file that emberpool reads (see [setup](10-setup.md)). To use files of your own instead, tell emberpool where they are with environment variables or a [`Settings`](#settings) object:

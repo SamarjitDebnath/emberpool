@@ -23,7 +23,7 @@ async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") 
         print(event)
 ```
 
-> **Status: pre-alpha (0.1.0a1).** v0.1 is implemented and runs end to end on an aarch64 development host under nested virtualization. It has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
+> **Status: pre-alpha (0.1.0).** v0.1 is implemented and runs end to end on an aarch64 development host under nested virtualization. It has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
 
 ## Why
 
@@ -80,12 +80,10 @@ On a Mac, develop inside a Linux VM with nested virtualization (Apple M3 or newe
 
 ## Install
 
-emberpool is a pre-release, so pip needs `--pre`:
-
 ```bash
-pip install --pre emberpool
+pip install emberpool
 # or, in a uv project:
-uv add --prerelease=allow emberpool
+uv add emberpool
 ```
 
 Then prepare the host once, as root. `setup` downloads Firecracker, the guest kernel and Alpine Linux, checks each against a pinned SHA256, builds the guest image and writes a config file under `/var/lib/emberpool/`. `check` says, one line per problem, what is still missing:
