@@ -1,10 +1,12 @@
 """The `emberpool` command.
 
-    sudo emberpool setup [--dir DIR] [--force]
+    sudo emberpool setup [--dir DIR] [--force] [--rebuild-templates]
         Put Firecracker, the guest kernel and the guest image into DIR
         (default /var/lib/emberpool) and write DIR/config.json, which
         SandboxPool reads when no settings or EMBERPOOL_* variables are given.
         Every download is checked against a pinned SHA256. Idempotent.
+        --rebuild-templates deletes the saved templates in DIR/templates, so
+        the next pool builds fresh ones.
 
     sudo emberpool check [--dir DIR] [--prefix PREFIX]
         Check that this host can run a pool. One line per problem; exit code
@@ -12,7 +14,8 @@
 
     sudo emberpool teardown [--dir DIR] [--prefix PREFIX]
         Remove what a crashed pool with PREFIX left behind (from its ledger),
-        then remove what setup created in DIR. Lists anything left.
+        then remove what setup created in DIR, saved templates included.
+        Lists anything left.
 
     sudo emberpool build-rootfs OUTPUT [--debug-console]
         Build only the guest image, at OUTPUT (for development).
@@ -52,6 +55,10 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("setup", help="install binaries, kernel and guest image (root)")
     dir_arg(p, str(_settings.DEFAULT_DIR))
     p.add_argument("--force", action="store_true", help="download and rebuild everything")
+    p.add_argument(
+        "--rebuild-templates", action="store_true",
+        help="delete the saved templates so the next pool builds fresh ones",
+    )
     p.add_argument(
         "--kernel", metavar="URL_OR_FILE",
         help="take the guest kernel from this https mirror or absolute file path instead of "
@@ -101,7 +108,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "setup":
             asyncio.run(
-                _setup.setup(_setup.Layout(_abs(args.dir)), force=args.force, kernel_source=args.kernel)
+                _setup.setup(
+                    _setup.Layout(_abs(args.dir)), force=args.force, kernel_source=args.kernel,
+                    rebuild_templates=args.rebuild_templates,
+                )
             )
             print("setup done; next: sudo emberpool check")
             return 0

@@ -212,6 +212,17 @@ emberpool's own table still drops every connection that is not on a sandbox's al
 
 All sandboxes share one read-only `rootfs.ext4`. Each sandbox also gets a sparse copy of the template's scratch drive, taken after the template was paused, which the guest uses as its overlayfs upper layer, so writes never touch the shared image. A freshly formatted drive would not work: the guest kernel's view of that filesystem is part of the snapshot. Both drives must appear at the same paths inside every sandbox's jailer chroot, because the snapshot records them. After teardown the host reads the scratch drive with userspace tools (never by mounting it) to produce the advisory file-change list.
 
+## Saved templates
+
+A pool can keep its templates on disk, so the next start restores from a saved snapshot instead of booting and snapshotting a template VM again. They live in `template_dir`: `EMBERPOOL_TEMPLATE_DIR`, or `templates` in the setup folder (`/var/lib/emberpool/templates` by default).
+
+- The folder is owned by root with mode 0700, and must be on a local filesystem (ext4, xfs, btrfs, f2fs, zfs, bcachefs or tmpfs) and on the same filesystem as the jail base, because each sandbox's jail gets the snapshot files as hard links. On a network, FUSE or host-shared mount (9p, virtiofs, nfs and the like) the store is refused.
+- Each template has one folder, `slot-<n>`, holding the snapshot files and a `manifest.json`. The snapshot files are owned by root, readable by the jail group and writable by nobody, so no jail can change a saved template. The manifest records the emberpool and guest protocol versions, the SHA256 of Firecracker, the jailer, the guest kernel and the root filesystem, the host CPU model and flags, the host kernel release, the guest vCPUs and memory, and the SHA256 of every snapshot file.
+- At start, a saved template is used only if every recorded value matches this host and these settings and every file matches its hash. Anything else (an upgrade, a new guest image, another CPU, a changed file, a wrong owner or mode, a symlink, an unknown entry) discards it and builds a fresh one, with one log line naming what changed, for example `saved template 0 was built with Firecracker 6f9e08df0a00; this host has b33f46cd6d88; rebuilding`. A template that failed a check is never used.
+- Saving is atomic: a slot holds either the old template or the new one. One pool at a time uses a store; a second pool on the same store builds its own templates and does not save them.
+
+To throw saved templates away, for example after changing something the manifest cannot see, run `sudo emberpool setup --rebuild-templates`. `sudo emberpool teardown` removes the store with the rest of the setup folder. Both refuse, or report it, while a pool is using the store.
+
 ## Cleanup
 
 Firecracker API sockets are created as `/tmp/fc-*.sock`. Remove any left behind after a run that creates VMs, along with any leftover network namespaces and veth devices.
