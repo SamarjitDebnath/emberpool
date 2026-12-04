@@ -6,7 +6,9 @@ and gets "OK <host port>\\n" back once the guest has accepted. After that the
 stream carries length-prefixed frames (emberpool._protocol): one request out,
 one response back. The request carries the host's wall clock, read right
 before it is sent, so the agent can correct the clock of a clone restored
-from an old snapshot.
+from an old snapshot. Input files, when given, travel in the request
+(already checked against the pool's FilePolicy by the caller); nothing about
+files ever comes back on this channel.
 
 Everything read from the socket is untrusted guest data (docs/40-rules.md rule
 1): the handshake line is length-limited and matched exactly, the frame length
@@ -23,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from emberpool._protocol import ProtocolError, decode_response, encode_request, read_frame
@@ -85,19 +88,28 @@ class VsockExecClient:
         """Open the Unix socket. Tests override this to use a socketpair."""
         return await _open_unix(vsock_path)
 
-    async def run(self, vsock_path: Path, code: str, timeout: float) -> ExecResult:
-        """Send `code` to the guest agent and return its (untrusted) reply.
+    async def run(
+        self,
+        vsock_path: Path,
+        code: str,
+        timeout: float,
+        *,
+        files: Mapping[str, bytes] | None = None,
+    ) -> ExecResult:
+        """Send `code` (and input `files`, written by the agent under the run's
+        in/ folder) to the guest agent and return its (untrusted) reply.
 
-        Raises ValueError for bad `code` or `timeout`, ExecError if the channel
-        fails, and TimeoutError if no reply arrives within timeout + margin.
-        The caller enforces the wall-clock limit by killing the VM."""
-        encode_request(code, timeout)  # validates code and timeout before connecting
+        Raises ValueError for bad `code`, `timeout` or `files`, ExecError if
+        the channel fails, and TimeoutError if no reply arrives within
+        timeout + margin. The caller enforces the wall-clock limit by killing
+        the VM, and checks `files` against its FilePolicy first."""
+        encode_request(code, timeout, files=files)  # validates everything before connecting
         async with asyncio.timeout(timeout + self.margin):
             reader, writer = await self._connect(vsock_path)
             try:
                 await _handshake(reader, writer, self.port)
                 try:
-                    writer.write(encode_request(code, timeout, time.time_ns()))
+                    writer.write(encode_request(code, timeout, time.time_ns(), files))
                     await writer.drain()
                     payload = await read_frame(reader)
                 except ProtocolError as e:
