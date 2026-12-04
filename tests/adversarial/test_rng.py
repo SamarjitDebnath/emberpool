@@ -16,10 +16,10 @@ RUNS = 100
 POOL = 4
 
 READ = r'''
-import json, random
+import json, random, secrets
 with open("/dev/urandom", "rb") as f:
     raw = f.read(16).hex()
-print(json.dumps([raw, random.getrandbits(64), random.random()]))
+print(json.dumps([raw, random.getrandbits(64), random.random(), hash("x"), secrets.token_hex(16)]))
 '''
 
 
@@ -46,3 +46,9 @@ async def test_100_restores_give_100_random_values(engine_config, test_prefix):
     # Python's own generator, seeded per process, differs between runs too.
     assert len({v[1] for v in values}) == RUNS
     assert len({v[2] for v in values}) == RUNS
+    # str hashing is salted per process (PYTHONHASHSEED unset in the guest).
+    assert all(isinstance(v[3], int) for v in values)
+    assert len({v[3] for v in values}) == RUNS, "two restores share the str hash seed"
+    # secrets reads the kernel's generator, reseeded on restore by VMGenID.
+    assert all(isinstance(v[4], str) and len(v[4]) == 32 for v in values)
+    assert len({v[4] for v in values}) == RUNS, "two restores gave the same secrets token"

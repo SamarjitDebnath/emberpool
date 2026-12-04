@@ -27,7 +27,7 @@ The attacker does not control the host, the emberpool process, the Python code t
 | Data exfiltration through DNS | Names outside the allowlist get `NXDOMAIN` and are never looked up upstream; subdomains of an allowed name are not allowed | `test_dns_tunnel.py`, `tests/test_fuzz.py` |
 | Forging or hiding audit events | The trace is built only from what the host observes (the resolver and nftables logs, attributed by host-side interface). Nothing the guest prints, writes or sends over vsock can enter it | `test_forged_trace.py` |
 | Leaks between runs | One VM per run, destroyed afterwards; a fresh jail, scratch drive and network namespace per VM; the shared root filesystem is read-only | `test_persistence.py` |
-| Shared random state between clones | VMGenID makes the guest kernel reseed on restore; the pool refuses to start if the driver is not bound; each run starts a fresh `python3` | `test_rng.py` (100 restores, 100 distinct values) |
+| Shared random state between clones | VMGenID makes the guest kernel reseed on restore; the pool refuses to start if the driver is not bound; each run starts a fresh `python3` | `test_rng.py` (100 restores, 100 distinct values each from `/dev/urandom`, `random`, `hash()` and `secrets`) |
 | Host environment leaking in | No host environment, files or credentials are passed to the guest or placed in a jail | `test_host_env.py` |
 | Resource exhaustion | Per-VM cgroup limits on the VMM (memory, CPU, processes); a 256-process limit for user code in the guest; a capped scratch drive; capped output; a host-enforced timeout that kills the VM process | `test_fork_bomb.py`, `test_memory_bomb.py`, `test_disk_fill.py`, `test_output_flood.py`, `test_timeout_overrun.py` |
 | A hostile guest disk attacking the host | The scratch drive is never mounted on the host; it is read with userspace tools under size, entry and time limits | `tests/test_engine_vm.py`, `test_disk_fill.py` |
@@ -39,6 +39,7 @@ The attacker does not control the host, the emberpool process, the Python code t
 - **Forged output.** `stdout`, `stderr` and `exit_code` come from the guest agent, which the code can kill or replace. Treat them as a convenience; `error`, `timed_out` and `trace` are host-recorded.
 - **Bugs in KVM, Firecracker or the host kernel.** The VM boundary is only as strong as they are. Keep the host patched and Firecracker current.
 - **Side channels** such as timing or cache attacks between sandboxes, or between a sandbox and the host.
+- **A shared guest-kernel layout.** Every clone in a pool resumes from the same boot of the template VM, so all of them share the guest kernel's KASLR layout. A layout leaked in one sandbox is valid in every other sandbox of that pool until the pool restarts; each pool start boots a fresh template with a fresh layout. This makes it easier to reuse a guest-kernel exploit across clones, since the randomisation has to be defeated only once per pool. It does not weaken the boundary to the host, which is still KVM and the jailer, and it does not let one sandbox reach another. Several templates from separate boots is a possible mitigation for v0.2.
 - **Misuse of allowed destinations.** Once a name is allowlisted, the code can send it anything over the allowed connections.
 - **The guest's own process limit.** Code running as root in the guest can leave the guest's process cgroup. The host's VMM cgroup and timeout remain the real bounds.
 - **A complete record of filesystem activity.** The file-change list is advisory: end state only, and the guest can delay or skip the disk flush it depends on.
@@ -54,5 +55,7 @@ The attacker does not control the host, the emberpool process, the Python code t
 **Allowlisting names, not addresses.** An address allowlist breaks when a CDN rotates addresses and produces a trace of bare IPs. Resolving the allowed name on the host and admitting only the answers keeps rules correct and makes the trace read `pypi.org`.
 
 **Reseeding randomness with VMGenID, not a seed sent over vsock.** Every clone resumes from the same memory image, so without a reseed they would share random state. VMGenID tells the guest kernel it has been restored and it reseeds itself. The pool refuses to start if the template VM lacks the driver. Sending a seed over vsock would depend on the guest agent, which the code controls, and would change the guest protocol.
+
+**A fresh template on every pool start.** The template VM is booted and snapshotted each time a pool starts, in a new work folder that is removed when the pool exits. Nothing is saved between pool lifetimes, so there is no stored snapshot to go stale after a Firecracker or guest kernel upgrade, or to be swapped on disk while the pool is stopped.
 
 **Fail closed.** If any isolation step fails (jailer, namespace, firewall table or set, VMGenID check, cgroup limits), the VM does not start or is killed. emberpool never falls back to a weaker mode.
