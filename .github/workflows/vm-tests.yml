@@ -1,0 +1,75 @@
+name: VM tests (x86_64)
+
+# The full test suite as root, vm tests included, on a GitHub-hosted x64
+# runner (CI plan, Job B). Hosted runners are VMs, so /dev/kvm is nested
+# virtualization. x86_64 is not verified until this passes. Started by hand,
+# or by a pull request that changes this workflow.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/vm-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMBERPOOL_TEST_PREFIX: ep-ci
+  EMBERPOOL_FC_DIR: /var/lib/emberpool
+  EMBERPOOL_TEST_ROOTFS: /var/lib/emberpool/rootfs.ext4
+
+jobs:
+  vm-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+
+      - name: Host
+        run: |
+          uname -m
+          ls -l /dev/kvm
+          systemd-detect-virt || true
+
+      - name: Host tools
+        run: sudo apt-get install -y --no-install-recommends nftables e2fsprogs iproute2
+
+      # The runner has Docker, and emberpool refuses to start unless DOCKER-USER
+      # lets its uplinks through. Rules for the library's default prefix and the
+      # test prefix; this changes only this throwaway runner.
+      - name: Let emberpool's uplinks through Docker's firewall
+        run: |
+          if sudo iptables -S DOCKER-USER >/dev/null 2>&1; then
+            for p in ep-h+ "$EMBERPOOL_TEST_PREFIX-h+"; do
+              sudo iptables -I DOCKER-USER -i "$p" -j ACCEPT
+              sudo iptables -I DOCKER-USER -o "$p" -j ACCEPT
+            done
+          fi
+
+      - run: uv sync --locked
+
+      - name: emberpool setup and check
+        run: |
+          sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m emberpool.cli setup
+          sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m emberpool.cli check
+
+      - name: Full test suite as root
+        run: >
+          sudo env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1
+          EMBERPOOL_TEST_PREFIX="$EMBERPOOL_TEST_PREFIX"
+          EMBERPOOL_FC_DIR="$EMBERPOOL_FC_DIR"
+          EMBERPOOL_TEST_ROOTFS="$EMBERPOOL_TEST_ROOTFS"
+          uv run --no-sync pytest -p no:cacheprovider -v -rs
+
+      - name: Leftovers
+        if: always()
+        run: make leftovers

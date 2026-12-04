@@ -6,6 +6,16 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
+## Unreleased
+
+### Added
+
+- x86_64 is verified: the full test suite, VM tests included, passes as root on a GitHub-hosted x86_64 runner (nested KVM), run by the manual `vm-tests.yml` workflow. `emberpool setup` no longer calls the x86_64 guest kernel unverified.
+
+### Fixed
+
+- A setup test looked for the aarch64 name of the bound VMGenID device and failed on x86_64, where the device comes from ACPI.
+
 ## 0.1.0 (2026-12-04)
 
 The first release without a pre-release tag, so `pip install emberpool` now installs it without `--pre`. The project is still pre-alpha: it runs end to end on an aarch64 development host under nested virtualization and has not been run on bare metal. Patch releases in 0.1.x will not break the API.

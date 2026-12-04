@@ -138,7 +138,7 @@ PINS: dict[str, ArchPins] = {
             "0d44a414245f043ae56872a23762e6c9bee585da2cbe4aa81cbd0331eaf53223",
             64 * _MiB,
         ),
-        kernel_verified=False,
+        kernel_verified=True,
     ),
 }
 

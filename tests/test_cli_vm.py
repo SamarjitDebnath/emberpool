@@ -81,10 +81,15 @@ async def test_setup_check_run_teardown(test_prefix):
                 async with SandboxPool(1, "deny", **b.pool_kwargs()) as pool:
                     code = "import os, sys\nprint(sys.version_info[:2], os.urandom(8).hex())\n"
                     first, second = await pool.run(code, 60), await pool.run(code, 60)
+                    # A bound device is a symlink in the driver's folder. Its name
+                    # depends on the architecture: "<address>.vmgenid" from the
+                    # device tree on aarch64, "VMGENCTR:00" from ACPI on x86_64.
                     bound = await pool.run(
-                        "import os\nprint(os.listdir('/sys/bus/platform/drivers/vmgenid'))\n", 60
+                        "import os\nd = '/sys/bus/platform/drivers/vmgenid'\n"
+                        "print([e for e in os.listdir(d) if os.path.islink(os.path.join(d, e)) and e != 'module'])\n",
+                        60,
                     )
-        assert ".vmgenid" in bound.stdout, bound
+        assert bound.exit_code == 0 and bound.stdout.strip() not in ("", "[]"), bound
         for res in (first, second):
             assert res.exit_code == 0 and not res.timed_out and res.error is None, res
         assert first.stdout != second.stdout

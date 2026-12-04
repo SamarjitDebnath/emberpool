@@ -228,7 +228,7 @@
     <div class="prompt"><b>root@host</b>:<em>~</em># pool.run(untrusted_code)</div>
     <h1>A disposable microVM for <span class="grad">every piece of code</span> your agent runs.</h1>
     <p class="lede">A Python library that hands out Firecracker microVMs from a warm pool, destroys each one after a single run, and records on the host what the code tried to do over the network.</p>
-    <span class="pill"><i></i>v0.1.0 · pre-alpha · on PyPI · aarch64 linux verified</span>
+    <span class="pill"><i></i>v0.1.0 · pre-alpha · on PyPI · aarch64 + x86_64 linux</span>
     <div class="actions">
       <a class="btn primary" href="https://github.com/SamarjitDebnath/emberpool">View on GitHub</a>
       <a class="btn ghost" href="https://github.com/SamarjitDebnath/emberpool/tree/main/docs">Read the docs</a>
@@ -317,7 +317,7 @@
         <tr><td>GitHub-hosted runner, AMD EPYC<small>x86_64 · 4 vCPU · 16 GiB · nested</small></td><td>33 / 38 ms</td><td>346 / 563 ms</td><td>6.0 runs/s</td><td>5.0 s</td></tr>
       </table>
     </div>
-    <div class="note">Pool size 4, 50 timed runs and 50 concurrent runs per host, network deny, no failed runs; measured Dec 4, 2026. <strong>Warm run</strong> is <code>pool.run("print(1)")</code> from call to result with an idle VM ready: it includes starting a fresh <code>python3</code> in the guest and tearing the VM down. <strong>Snapshot restore</strong> is one VM restored from the template. <strong>Cold boot</strong> is a full kernel boot to agent ready, plus the snapshot. The x86_64 row is emberpool's first run on x86_64; its test suite has not run there yet, so x86_64 stays unverified. Method: <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/bench/method.md">docs/bench/method.md</a>.</div>
+    <div class="note">Pool size 4, 50 timed runs and 50 concurrent runs per host, network deny, no failed runs; measured Dec 4, 2026. <strong>Warm run</strong> is <code>pool.run("print(1)")</code> from call to result with an idle VM ready: it includes starting a fresh <code>python3</code> in the guest and tearing the VM down. <strong>Snapshot restore</strong> is one VM restored from the template. <strong>Cold boot</strong> is a full kernel boot to agent ready, plus the snapshot. The x86_64 row was emberpool's first run on x86_64; the full test suite has since passed there too. Method: <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/bench/method.md">docs/bench/method.md</a>.</div>
   </section>
 
   <section id="requirements" class="reveal">
@@ -329,7 +329,7 @@
 <span class="ps">$</span> pip install emberpool
 <span class="ps">$</span> sudo .venv/bin/emberpool setup
 <span class="ps">$</span> sudo .venv/bin/emberpool check
-<span class="ok"></span>Linux with KVM; aarch64 verified, x86_64 not yet
+<span class="ok"></span>Linux with KVM, aarch64 or x86_64 (verified under nested virtualization)
 <span class="ok"></span>Firecracker v1.18.0 and its jailer, installed by setup
 <span class="ok"></span>6.1 guest kernel with VMGenID and the guest image, installed by setup
 <span class="ok"></span>Python 3.12+

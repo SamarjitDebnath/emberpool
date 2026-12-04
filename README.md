@@ -67,7 +67,7 @@ Check these before installing:
 
 - **Root.** v0.1 must run as root: the jailer and per-sandbox networking need it. Each Firecracker process still drops privileges inside its jail.
 - **Linux with KVM** (`/dev/kvm`).
-- **aarch64.** It is the only architecture verified so far; others may work but are untested.
+- **aarch64 or x86_64.** Both pass the full test suite under nested virtualization; neither has run on bare metal yet.
 
 The host also needs:
 
@@ -97,12 +97,13 @@ After that, `SandboxPool()` needs no configuration. `sudo emberpool teardown` re
 
 ## Tested on
 
-Only the configuration below has been tested. Anything not listed, including bare metal and x86_64, is untested.
+Only the configurations below have been tested. Anything not listed, including bare metal, is untested.
 
 | Host | Virtualization | Host kernel | Firecracker | Guest kernel | Python | Tests run |
 |---|---|---|---|---|---|---|
 | Ubuntu 24.04 LTS, aarch64 | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 | 6.1 (Firecracker CI build, VMGenID) | 3.12 | Unit and VM tests, as root |
 | Same host | Same | 6.8 | n/a | n/a | 3.12, 3.13, 3.14, 3.15 | Unit tests only |
+| GitHub-hosted runner `ubuntu-latest`, x86_64 (AMD EPYC) | Azure VM with nested KVM | 7.0 | v1.18.0 (from `emberpool setup`) | 6.1 (from `emberpool setup`, VMGenID through ACPI) | 3.12 | Unit and VM tests, as root (`vm-tests.yml`) |
 | Fresh Ubuntu 24.04 LTS, aarch64, no Docker | Linux VM with nested KVM on Apple Silicon | 6.8 | v1.18.0 (from `emberpool setup`) | 6.1 (from `emberpool setup`) | 3.12 | Clean install from the wheel: `emberpool setup`, `sudo emberpool check`, a sandbox run with egress blocked |
 
 ## Supported platforms
@@ -112,7 +113,7 @@ emberpool runs sandboxes only on Linux with KVM. On other systems it installs, a
 | Platform | Install | Unit tests | Sandboxes (VM tests) | Checked in CI |
 |---|---|---|---|---|
 | Linux aarch64 with KVM | Yes | Yes | Yes, verified on a nested-virtualization development host, not yet on bare metal (see Tested on, above) | Unit tests, Python 3.12 to 3.15 (no KVM on hosted runners) |
-| Linux x86_64 with KVM | Yes | Yes | Unverified: no VM test has run on x86_64 | Unit tests, Python 3.12 to 3.15 |
+| Linux x86_64 with KVM | Yes | Yes | Yes, verified on a nested-virtualization GitHub-hosted runner, not yet on bare metal | Unit tests, Python 3.12 to 3.15; full suite with VM tests in `vm-tests.yml` (manual) |
 | macOS | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
 | Windows | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
 
@@ -206,7 +207,7 @@ docs/                scope, setup, API, decisions, engineering rules
 - asyncio only; no blocking API in v0.1.
 - No file transfer into or out of the sandbox yet (planned for v0.2).
 - The file-change list shows end state only and misses files created and then deleted. It relies on the guest flushing its disk before replying, so code in the sandbox can hide changes from it.
-- Verified on aarch64 only.
+- Verified on aarch64 and x86_64, both only under nested virtualization; not yet on bare metal.
 
 ## Contributing
 

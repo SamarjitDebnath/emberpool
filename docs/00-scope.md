@@ -72,7 +72,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 - **Shared snapshot state.** Every clone resumes from the same memory image. Only the guest agent is warm in it; each run's code starts in a fresh `python3` process, so per-process state such as Python's `random` seed is not shared between sandboxes. The guest kernel reseeds its random number generator on restore (VMGenID), so `os.urandom` and `secrets` differ too.
 - **VMGenID depends on the guest kernel build.** On aarch64 the reseed needs a kernel whose VMGenID driver supports device tree. The supported kernel is verified; a different kernel may silently lose the reseed. emberpool will refuse to start if the template VM does not have the driver bound.
 - **Filesystem auditing is advisory.** The guest kernel owns the block device. The post-run file list shows end state only and misses files created and then deleted. The host never mounts the guest's disk; it reads it with userspace tools under size and entry limits.
-- **Architecture.** Developed and verified on aarch64 only so far.
+- **Architecture.** Developed on aarch64. aarch64 and x86_64 both pass the full test suite under nested virtualization (x86_64 on a GitHub-hosted runner); neither has run on bare metal.
 - **Performance numbers.** Development runs in a nested-virtualization VM, where timings are inflated 2 to 3x. Those timings are never published as benchmarks.
 
 ## Open questions
