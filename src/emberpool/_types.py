@@ -35,6 +35,8 @@ __all__ = [
     "EmberpoolError",
     "IsolationError",
     "ExecError",
+    "PoolExhausted",
+    "PoolStats",
     "NetworkPolicy",
     "DnsEvent",
     "ConnEvent",
@@ -98,6 +100,56 @@ class IsolationError(EmberpoolError):
 
 class ExecError(EmberpoolError):
     """The exec channel failed: refused, short read, bad or oversized frame."""
+
+
+class PoolExhausted(TimeoutError):
+    """No sandbox became free before the deadline of run() or checkout().
+
+    A TimeoutError, so existing `except TimeoutError` handlers keep working.
+    The attributes are host facts at the moment the deadline passed: VMs
+    ready, running (checked out) and restoring, other callers still waiting,
+    and the pool's max_size (None for a fixed-size pool). No code ran.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        ready: int,
+        running: int,
+        restoring: int,
+        waiting: int,
+        max_size: int | None,
+    ) -> None:
+        super().__init__(message)
+        self.ready = ready
+        self.running = running
+        self.restoring = restoring
+        self.waiting = waiting
+        self.max_size = max_size
+
+
+@dataclass(frozen=True, slots=True)
+class PoolStats:
+    """A snapshot of a SandboxPool, from SandboxPool.stats().
+
+    ready, running, restoring, waiting: VMs idle and ready, VMs checked out
+    and not yet destroyed, restores in flight (including ones backing off
+    after a failure), and callers waiting for a VM. max_size is None for a
+    fixed-size pool. The *_total counters count since the pool started:
+    successful restores (the VMGenID probe excluded), failed restore attempts,
+    checkouts that had to wait, and ready VMs destroyed by idle shrinking.
+    """
+
+    ready: int
+    running: int
+    restoring: int
+    waiting: int
+    max_size: int | None
+    restores_total: int
+    restore_failures_total: int
+    waits_total: int
+    shrinks_total: int
 
 
 # --------------------------------------------------------------------------

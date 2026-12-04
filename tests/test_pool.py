@@ -81,7 +81,9 @@ def assert_clean(eng: FakeEngine, net: FakeNetPolicy) -> None:
 
 
 def test_public_exports():
-    assert sorted(emberpool.__all__) == ["IsolationError", "Result", "Sandbox", "SandboxPool", "Settings"]
+    assert sorted(emberpool.__all__) == [
+        "IsolationError", "PoolExhausted", "PoolStats", "Result", "Sandbox", "SandboxPool", "Settings",
+    ]
     assert emberpool.SandboxPool is SandboxPool
     assert emberpool.Sandbox is Sandbox
     assert emberpool.Result is Result
