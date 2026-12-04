@@ -45,7 +45,17 @@ emberpool does not run on Windows itself: Firecracker, the jailer and the per-VM
 5. Restart WSL from PowerShell with `wsl --shutdown`, open Ubuntu again, and check that `/dev/kvm` exists and that `/sys/fs/cgroup` is cgroup2: `ls -l /dev/kvm` and `stat -fc %T /sys/fs/cgroup` (it should print `cgroup2fs`).
 6. Inside Ubuntu, install the host tools (`sudo apt install nftables iproute2 e2fsprogs python3-venv`), then follow [Setting up with the emberpool command](#setting-up-with-the-emberpool-command).
 
+Under WSL, `sudo emberpool check` also reports these causes, each with its fix:
+
+- WSL1 instead of WSL2: WSL1 has no Linux kernel; convert with `wsl --set-version <distro> 2`.
+- No `/dev/kvm`: nested virtualization is off (`nestedVirtualization=true`, step 3).
+- `/sys/fs/cgroup` not a unified cgroup v2 hierarchy, or missing the `cpu`, `memory` or `pids` controller: `kernelCommandLine=cgroup_no_v1=all` (step 3) and systemd (step 4).
+- Kernel options emberpool uses, read from `/proc/config.gz`: network namespaces, veth, tun, nftables (inet and ip tables, connection tracking, NAT, masquerade, log), nflog (`CONFIG_NETFILTER_NETLINK_LOG`) and seccomp filters. If one is missing, the fix is a WSL kernel built with it and set with `kernel=` under `[wsl2]` in `.wslconfig`. Without `/proc/config.gz` this is a warning only: the options cannot be read, and the pool refuses to start if one is missing.
+- The setup folder, jail base or VM files on a Windows drive (`/mnt/c` and the like, a 9p, drvfs or virtiofs mount): keep them in the Linux filesystem, for example `sudo emberpool setup --dir /var/lib/emberpool`.
+
 If Docker Engine runs inside the same Ubuntu distribution, its firewall needs the same exception as on any Docker host; see [Hosts with another firewall](#hosts-with-another-firewall-for-example-docker). Docker Desktop runs in its own WSL distribution and does not touch Ubuntu's firewall.
+
+To run the full test suite there from GitHub Actions, see [WSL2 test runner](ci-wsl-runner.md).
 
 ## Setting up with the emberpool command
 

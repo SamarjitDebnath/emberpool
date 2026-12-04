@@ -206,6 +206,11 @@ def platform_problem() -> str | None:
     try:
         st = os.stat(_KVM)
     except FileNotFoundError:
+        from emberpool import _wsl
+
+        wsl = _wsl.kvm_problem()
+        if wsl is not None:
+            return wsl
         return (
             f"emberpool needs KVM: {_KVM} does not exist on this host. Use bare metal, or a VM "
             "or instance type with (nested) virtualization enabled."
