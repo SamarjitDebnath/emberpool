@@ -139,6 +139,9 @@ class PoolStats:
     fixed-size pool. The *_total counters count since the pool started:
     successful restores (the VMGenID probe excluded), failed restore attempts,
     checkouts that had to wait, and ready VMs destroyed by idle shrinking.
+    templates is the number of templates serving restores, and
+    template_rebuilds_total counts templates built after the pool started
+    (rotation and replacement), successful or not.
     """
 
     ready: int
@@ -150,6 +153,8 @@ class PoolStats:
     restore_failures_total: int
     waits_total: int
     shrinks_total: int
+    templates: int = 1
+    template_rebuilds_total: int = 0
 
 
 # --------------------------------------------------------------------------
