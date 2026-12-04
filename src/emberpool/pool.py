@@ -749,6 +749,10 @@ class SandboxPool:
                 return
             self._restores_total += 1
             self._last_restore_error = None
+            # No longer restoring: counted as ready from here on, not both.
+            task = asyncio.current_task()
+            if task is not None:
+                self._pending.discard(task)  # type: ignore[arg-type]
             self._idle.append(vm)
             self._hand_out()
             self._reap_kick.set()
