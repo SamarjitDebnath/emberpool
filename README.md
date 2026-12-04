@@ -6,9 +6,9 @@ Firecracker microVM sandboxes for AI agent code, with deny-by-default egress and
 
 emberpool is a Python library that gives an AI agent a disposable Linux microVM for each piece of code it runs, and a host-recorded log of what that code tried to do over the network.
 
-![emberpool demo: a sandboxed run reaches pypi.org, a call to example.com and a direct connection to 1.1.1.1 are blocked, and all of it shows up in the host-recorded trace](docs/assets/demo.gif)
+![emberpool demo: a sandboxed run reaches pypi.org, a call to example.com and a direct connection to 1.1.1.1 are blocked, and all of it shows up in the host-recorded trace](https://raw.githubusercontent.com/SamarjitDebnath/emberpool/main/docs/assets/demo.gif)
 
-*Recorded with [`examples/demo.py`](examples/demo.py) in a development VM. The pool's startup is cut from the recording.*
+*Recorded with [`examples/demo.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/demo.py) in a development VM. The pool's startup is cut from the recording.*
 
 ```python
 from emberpool import SandboxPool
@@ -116,9 +116,9 @@ emberpool runs sandboxes only on Linux with KVM. On other systems it installs, a
 | Linux x86_64 with KVM | Yes | Yes | Yes, verified on a nested-virtualization GitHub-hosted runner, not yet on bare metal | Unit tests, Python 3.12 to 3.15; full suite with VM tests in `vm-tests.yml` (manual) |
 | macOS | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
 | Windows | Yes | Not run | No: fails with the "needs Linux" error | Install check, Python 3.12 |
-| Windows 11 through WSL2 | Yes, inside WSL2 | Not run | Untested: should work with nested virtualization turned on; see [setup](docs/10-setup.md#running-on-windows-wsl2-untested) | No (hosted Windows runners have no WSL2) |
+| Windows 11 through WSL2 | Yes, inside WSL2 | Not run | Untested: should work with nested virtualization turned on; see [setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#running-on-windows-wsl2-untested) | No (hosted Windows runners have no WSL2) |
 
-On a Mac, run emberpool inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer), for development only; see Requirements, above. On Windows 11, run it inside WSL2 with nested virtualization; the steps are in [setup](docs/10-setup.md#running-on-windows-wsl2-untested), and this path is untested.
+On a Mac, run emberpool inside a Linux VM with nested virtualization (Apple M3 or newer, macOS 15 or newer), for development only; see Requirements, above. On Windows 11, run it inside WSL2 with nested virtualization; the steps are in [setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#running-on-windows-wsl2-untested), and this path is untested.
 
 ## Using it as an agent tool
 
