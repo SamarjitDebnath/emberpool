@@ -17,6 +17,8 @@ Only these names, exported from `emberpool`, are public and stable once released
 | `Result` | What a run returns: output, exit code and network trace |
 | `Settings` | Where the backend files are and how sandboxes are named |
 | `IsolationError` | Raised when the host cannot set up or verify a sandbox's isolation |
+| `PoolExhausted` | A `TimeoutError` raised when no VM became free before the deadline |
+| `PoolStats` | What `SandboxPool.stats()` returns: the pool's current counts |
 
 Everything else, including modules whose names start with `_`, is internal.
 
@@ -95,6 +97,15 @@ async with SandboxPool(size=2, settings=settings) as pool:
     ...
 ```
 
+### Grow under load, shrink when idle
+
+```python
+# One VM ready when quiet, up to 8 under a burst, back to 1 after 5 idle minutes.
+async with SandboxPool(min_size=1, max_size=8) as pool:
+    results = await asyncio.gather(*(pool.run(c, timeout=60) for c in codes))
+    print(pool.stats())   # ready, running, restoring, waiting, counters
+```
+
 ### Hold one VM before running
 
 ```python
@@ -121,7 +132,7 @@ Treat `stdout`, `stderr` and `exit_code` as untrusted: code in the sandbox can f
 ### Handle errors
 
 ```python
-from emberpool import IsolationError, SandboxPool
+from emberpool import IsolationError, PoolExhausted, SandboxPool
 
 try:
     async with SandboxPool(size=2) as pool:
@@ -132,39 +143,80 @@ except ValueError as e:        # bad arguments or Settings (raised before anythi
     print("configuration:", e)
 except IsolationError as e:    # the host could not isolate a sandbox; nothing ran unconfined
     print("isolation:", e)
-except TimeoutError:           # no VM became free before the deadline; the code did not run
-    print("pool busy")
+except PoolExhausted as e:     # a TimeoutError: no VM became free before the deadline; no code ran
+    print("pool busy:", e.running, "running,", e.waiting, "waiting")
 ```
 
 ## `SandboxPool`
 
-`SandboxPool(size, network="deny", settings=None)`
+```
+SandboxPool(size=None, network="deny", settings=None, *,
+            min_size=None, max_size=None, low_water=None,
+            refill_concurrency=None, idle_ttl=300)
+```
 
-Creating a pool builds the template VM (boot once, snapshot), then restores `size` VMs and keeps them idle.
+A pool runs in one of two modes, chosen by its arguments:
 
-- `size`: number of idle VMs kept ready. Fixed for the pool's lifetime in v0.1.
+- **Fixed**, `SandboxPool(size)`: keeps `size` VMs ready. Every checkout starts one replacement restore, and checked-out VMs are extra.
+- **Elastic**, `SandboxPool(max_size=M, ...)`: grows under load up to `max_size` VMs in total and shrinks back to `min_size` when idle.
+
+Pass exactly one of `size` and `max_size`. Passing `size` together with any elastic argument, or neither of them, raises `TypeError`. All arguments are checked, types first (a `bool` is not an int), before anything is created.
+
+Creating a pool builds the template VM (boot once, snapshot), checks VMGenID on a probe VM, then restores `size` VMs (fixed) or `min_size` VMs (elastic) and keeps them ready.
+
+- `size`: number of ready VMs kept, 1 to 128. Fixed for the pool's lifetime.
 - `network`: egress policy for every sandbox in the pool.
   - `"deny"`: no network. The default.
   - `"allow:<name>,<name>,..."`: only these domain names resolve, and only connections to the addresses they resolved to are allowed.
 - `settings`: where the backend files are; see [`Settings`](#settings). Fields left unset come from environment variables.
 
-`await pool.run(code, timeout=30.0)` checks out an idle VM, starts a replacement restore in the background, runs `code` in the guest, destroys the VM and returns a `Result`.
+Elastic arguments:
+
+| Argument | Meaning | Range | Default |
+|---|---|---|---|
+| `max_size` | Cap on ready + running + restoring VMs; the pool never holds more | 1 to 128 | required |
+| `min_size` | VMs kept ready even when the pool is idle | 0 to `max_size` | 1 |
+| `low_water` | While the pool is active, restore more when ready VMs fall to this number (so `low_water + 1` are kept on hand) | `min_size` to `max_size` | `min_size` |
+| `refill_concurrency` | Restores in flight at once | 1 to 16 | 2 |
+| `idle_ttl` | Seconds without a checkout after which ready VMs above `min_size` are destroyed; `None` never shrinks | > 0, or `None` | 300 |
+
+The pool is *active* while there was a checkout within the last `idle_ttl` seconds. An elastic pool starts a restore when a caller is waiting, when ready VMs fall to `low_water` while it is active, or when ready VMs fall below `min_size`, always within `max_size` and `refill_concurrency`. Once the pool has been idle for `idle_ttl`, ready VMs above `min_size` are destroyed with the same teardown as after a run; checked-out VMs are never touched, and a VM is never returned to the pool after use. With `min_size=0` an idle pool holds no VM at all, but it still builds the template and runs the VMGenID check at start, and the first run waits for a restore.
+
+**Choosing values.** Set `max_size` from the memory and CPU the host can give sandboxes (each VM uses its `memory_mib` plus a small VMM allowance) and from the largest burst you want served without waiting. `min_size` is the number of runs that start at once without waiting after a quiet period; it costs that many idle VMs all the time. Raise `low_water` above `min_size` to keep more VMs ready during busy periods, so a steady stream of runs rarely waits for a restore. Raise `refill_concurrency` if the host has spare CPU and runs wait for restores during bursts; lower it to keep restores from competing with running code. Lower `idle_ttl` to give memory back sooner after a burst, or set it to `None` for a pool that, once busy, stays at its working size. A fixed pool (`size`) suits a steady load and needs no tuning; it has no cap beyond `size` plus whatever is checked out.
+
+`pool.stats()` returns a `PoolStats` snapshot, synchronously and without I/O:
+
+| Field | Meaning |
+|---|---|
+| `ready` | VMs restored and waiting for a checkout |
+| `running` | VMs checked out and not yet destroyed |
+| `restoring` | Restores in flight, including ones backing off after a failure |
+| `waiting` | Callers waiting for a VM |
+| `max_size` | The elastic cap; `None` for a fixed pool |
+| `restores_total` | Successful restores since the pool started (the VMGenID probe excluded) |
+| `restore_failures_total` | Failed restore attempts |
+| `waits_total` | Checkouts that had to wait |
+| `shrinks_total` | Ready VMs destroyed because the pool was idle |
+
+`pool.size` is the fixed size, or `None` for an elastic pool.
+
+`await pool.run(code, timeout=30.0)` checks out a ready VM, starts restores in the background as the mode says, runs `code` in the guest, destroys the VM and returns a `Result`.
 
 - `code`: Python source to run in the guest.
 - `timeout`: wall-clock limit in seconds, enforced by the host killing the VM. Defaults to 30; any value in (0, 86400] is accepted.
 
-**When the pool is empty**, `run` waits for a replacement VM. `timeout` is one deadline that covers both the wait and the run:
+**When no VM is ready**, `run` waits. Waiting callers are served first in, first out. `timeout` is one deadline that covers both the wait and the run:
 
-- If no VM becomes idle before the deadline, `run` raises `TimeoutError` and no code ran. The message names the last restore error, if any.
+- If no VM becomes free before the deadline, `run` raises `PoolExhausted` and no code ran. `PoolExhausted` is a subclass of `TimeoutError`, so `except TimeoutError` still catches it. Its attributes `ready`, `running`, `restoring`, `waiting` (other callers still waiting) and `max_size` (`None` for a fixed pool) are host facts from the moment the deadline passed. The message names the last restore error, if any.
 - If the deadline passes while code is running, the host kills the VM and the `Result` has `timed_out` set and `error` `"timeout"`.
 
-A failed replacement restore is retried in the background with backoff; it never blocks other runs or restores. Callers waiting on an empty pool are served in arrival order.
+A failed restore is retried in the background with backoff and counted in `restore_failures_total`; it never blocks other runs or restores.
 
-`size` is the number of idle VMs, at most 128. VMs checked out for a run are extra, so many concurrent runs can hold more than `size` VMs at once.
+In a fixed pool, VMs checked out for a run are extra, so many concurrent runs can hold more than `size` VMs at once. In an elastic pool, ready, running and restoring VMs together never exceed `max_size`.
 
-**Startup fails closed.** Entering the pool raises if the template build, a network namespace, any of the first `size` restores, or the VMGenID check fails. The VMGenID check runs on a separate probe VM restored from the template, which is destroyed and never serves a run. Everything created up to that point is torn down before the error propagates.
+**Startup fails closed.** Entering the pool raises if the template build, a network namespace, any of the first `size` (fixed) or `min_size` (elastic) restores, or the VMGenID check fails. The VMGenID check runs on a separate probe VM restored from the template, which is destroyed and never serves a run. Everything created up to that point is torn down before the error propagates.
 
-**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout=30.0)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
+**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for a ready VM, or raising `PoolExhausted`). `await sandbox.run(code, timeout=30.0)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
 
 **Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host knows the trace may be missing events (the VM exceeded the per-run event cap, the log reader lost records, or the trace could not be finished), `run` returns it with `trace.complete` set to `False`; check it before treating the trace as the full record. If the pool's event stream itself fails, `run` raises `IsolationError`. Calling `run` after the pool has closed raises `RuntimeError`.
 

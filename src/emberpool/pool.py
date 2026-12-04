@@ -7,12 +7,24 @@ Lifecycle:
 
     enter   start the event dispatcher, build the template in a template
             namespace, restore one probe VM and refuse to start unless its
-            VMGenID driver is bound, destroy the probe, restore `size` VMs.
-    run     take an idle VM (waiting if none is idle), start a replacement
-            restore in the background, run the code under a host deadline,
-            destroy the VM, return its Result.
-    exit    stop replacements, destroy every VM the pool still holds, stop
-            the dispatcher, remove the work directory if the pool made it.
+            VMGenID driver is bound, destroy the probe, restore `size` VMs
+            (fixed mode) or `min_size` VMs (elastic mode).
+    run     take a ready VM (waiting, first in first out, if none is ready),
+            start restores in the background, run the code under a host
+            deadline, destroy the VM, return its Result.
+    exit    stop restores and the reaper, destroy every VM the pool still
+            holds, stop the dispatcher, remove the work directory if the
+            pool made it.
+
+Two modes. Fixed (`size`): every checkout starts one replacement restore, so
+`size` VMs stay ready and checked-out VMs are extra. Elastic (`max_size`):
+ready + running + restoring VMs never exceed `max_size`; restores start when
+callers wait, when ready VMs fall to `low_water` while the pool is active, or
+when ready VMs fall below `min_size`, at most `refill_concurrency` at once.
+The pool is active while there was a checkout within `idle_ttl` seconds; once
+it is idle, the reaper destroys ready VMs above `min_size`. Shrinking only
+ever takes VMs off the ready queue, synchronously, so it cannot race a
+checkout, and each shrunk VM goes through the same teardown as after a run.
 
 With a tracer (trace.TraceWriter, internal `_tracer`), each VM's network is
 registered with it before the VM is restored, and its trace is finished after
@@ -33,7 +45,7 @@ import logging
 import math
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +65,8 @@ from emberpool._types import (
     IsolationError,
     NetHandle,
     NetworkPolicy,
+    PoolExhausted,
+    PoolStats,
     Result,
     Template,
     Trace,
@@ -60,15 +74,33 @@ from emberpool._types import (
 )
 from emberpool.engine import Engine, ExecClient, NetPolicy
 
-__all__ = ["SandboxPool", "Sandbox", "Result"]
+__all__ = ["SandboxPool", "Sandbox", "Result", "PoolExhausted", "PoolStats"]
 
 log = logging.getLogger("emberpool")
 
 T = TypeVar("T")
 
 # Idle VMs plus running ones must fit in the uplink index space, so cap the
-# idle count well below it.
+# idle count (fixed mode) and the total (elastic max_size) well below it.
 MAX_POOL_SIZE = MAX_UPLINKS // 2
+
+# Elastic defaults and bounds.
+DEFAULT_MIN_SIZE = 1
+DEFAULT_REFILL_CONCURRENCY = 2
+MAX_REFILL_CONCURRENCY = 16
+DEFAULT_IDLE_TTL = 300.0
+# Upper bound on idle_ttl, so the reaper's waits stay finite (rule 13).
+MAX_IDLE_TTL = 30 * 86400.0
+
+
+class _Unset:
+    """Marks an argument the caller did not pass."""
+
+    def __repr__(self) -> str:
+        return "<unset>"
+
+
+_UNSET: Any = _Unset()
 
 # Per-VM trace cap. A guest that floods past it gets an error, not a silently
 # truncated trace.
@@ -142,6 +174,24 @@ def _check_timeout(timeout: object) -> float:
     if not math.isfinite(timeout) or not 0 < timeout <= MAX_TIMEOUT:
         raise ValueError(f"timeout must be in (0, {MAX_TIMEOUT}] seconds: {timeout!r}")
     return float(timeout)
+
+
+def _check_count(name: str, value: object, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an int")
+    if not lo <= value <= hi:
+        raise ValueError(f"{name} must be in {lo}..{hi}: {value}")
+    return value
+
+
+def _check_idle_ttl(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("idle_ttl must be a number of seconds or None")
+    if not math.isfinite(value) or not 0 < value <= MAX_IDLE_TTL:
+        raise ValueError(f"idle_ttl must be in (0, {MAX_IDLE_TTL}] seconds or None: {value!r}")
+    return float(value)
 
 
 def _check_code(code: object) -> str:
@@ -243,11 +293,22 @@ class Sandbox:
 class SandboxPool:
     """A warm pool of restored microVMs.
 
-    `size` idle VMs are kept ready. `network` is "deny" (the default) or
-    "allow:<name>,<name>,...". `settings` says where the Firecracker and
-    jailer binaries, guest kernel and root filesystem are; fields left unset
-    come from EMBERPOOL_* environment variables (see Settings). Use as an
-    async context manager.
+    Fixed mode, `SandboxPool(size)`: `size` ready VMs are kept; checked-out
+    VMs are extra and every checkout starts one replacement restore.
+
+    Elastic mode, `SandboxPool(max_size=M, ...)`: ready + running + restoring
+    VMs never exceed `max_size`. `min_size` VMs (default 1) stay ready even
+    when idle. While the pool is active, it restores more when ready VMs fall
+    to `low_water` (default `min_size`); it also restores for every waiting
+    caller. At most `refill_concurrency` restores (default 2) run at once.
+    After `idle_ttl` seconds (default 300; None never) without a checkout,
+    ready VMs above `min_size` are destroyed. `size` and the elastic
+    arguments are exclusive, and one of `size` and `max_size` is required.
+
+    `network` is "deny" (the default) or "allow:<name>,<name>,...".
+    `settings` says where the Firecracker and jailer binaries, guest kernel
+    and root filesystem are; fields left unset come from EMBERPOOL_*
+    environment variables (see Settings). Use as an async context manager.
 
     The keyword arguments starting with an underscore are internal (tests and
     engine wiring) and not part of the public API.
@@ -258,21 +319,62 @@ class SandboxPool:
 
     def __init__(
         self,
-        size: int,
+        size: int | None = None,
         network: str = "deny",
         settings: Settings | None = None,
         *,
+        min_size: int | None = _UNSET,
+        max_size: int | None = _UNSET,
+        low_water: int | None = _UNSET,
+        refill_concurrency: int | None = _UNSET,
+        idle_ttl: float | None = _UNSET,
         _engine: Engine | None = None,
         _netpolicy: NetPolicy | None = None,
         _exec: ExecClient | None = None,
         _workdir: Path | None = None,
         _tracer: _Tracer | None = None,
     ) -> None:
-        if isinstance(size, bool) or not isinstance(size, int):
-            raise TypeError("size must be an int")
-        if not 1 <= size <= MAX_POOL_SIZE:
-            raise ValueError(f"size must be in 1..{MAX_POOL_SIZE}: {size}")
-        self._size = size
+        elastic_args = {
+            "min_size": min_size,
+            "max_size": max_size,
+            "low_water": low_water,
+            "refill_concurrency": refill_concurrency,
+            "idle_ttl": idle_ttl,
+        }
+        given_elastic = [k for k, v in elastic_args.items() if v is not _UNSET]
+        self._fixed: int | None = None
+        self._max = self._min = self._low = 0
+        self._conc = DEFAULT_REFILL_CONCURRENCY
+        self._ttl: float | None = None
+        if size is not None:
+            if given_elastic:
+                raise TypeError(f"size cannot be combined with {', '.join(given_elastic)}")
+            self._fixed = _check_count("size", size, 1, MAX_POOL_SIZE)
+        else:
+            if max_size is _UNSET or max_size is None:
+                raise TypeError("pass size (a fixed pool) or max_size (an elastic pool)")
+            self._max = _check_count("max_size", max_size, 1, MAX_POOL_SIZE)
+            self._min = _check_count(
+                "min_size",
+                DEFAULT_MIN_SIZE if min_size is _UNSET or min_size is None else min_size,
+                0,
+                self._max,
+            )
+            self._low = _check_count(
+                "low_water",
+                self._min if low_water is _UNSET or low_water is None else low_water,
+                self._min,
+                self._max,
+            )
+            self._conc = _check_count(
+                "refill_concurrency",
+                DEFAULT_REFILL_CONCURRENCY
+                if refill_concurrency is _UNSET or refill_concurrency is None
+                else refill_concurrency,
+                1,
+                MAX_REFILL_CONCURRENCY,
+            )
+            self._ttl = _check_idle_ttl(DEFAULT_IDLE_TTL if idle_ttl is _UNSET else idle_ttl)
         self._policy = NetworkPolicy.parse(network)
         given = (_engine, _netpolicy, _exec)
         # Real backends, started on enter. Settings are checked here, before
@@ -300,26 +402,55 @@ class SandboxPool:
         self._state: _State = "new"
         self._template: Template | None = None
         self._live: dict[str, _VM] = {}
+        # Ready VMs, oldest first.
         self._idle: collections.deque[_VM] = collections.deque()
-        self._cond = asyncio.Condition()
+        # Callers waiting for a VM, served first in, first out.
+        self._waiters: collections.deque[asyncio.Future[_VM]] = collections.deque()
+        # Checked-out VMs, until their teardown has finished.
+        self._out: set[str] = set()
+        # Ready VMs taken by the reaper, until their teardown has finished.
+        self._shrinking: set[str] = set()
+        # Restore tasks in flight (replacements, or elastic refills).
         self._pending: set[asyncio.Task[None]] = set()
         self._free_indexes: set[int] = set(range(MAX_UPLINKS))
         self._index_sem = asyncio.Semaphore(MAX_UPLINKS)
         self._dispatcher: asyncio.Task[None] | None = None
+        self._reaper: asyncio.Task[None] | None = None
+        self._reap_kick = asyncio.Event()
+        self._last_checkout: float | None = None
         self._broken: BaseException | None = None
         self._last_restore_error: BaseException | None = None
+        self._restores_total = 0
+        self._restore_failures_total = 0
+        self._waits_total = 0
+        self._shrinks_total = 0
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     @property
-    def size(self) -> int:
-        return self._size
+    def size(self) -> int | None:
+        """The fixed pool size; None for an elastic pool."""
+        return self._fixed
 
     @property
     def network(self) -> str:
         return str(self._policy)
+
+    def stats(self) -> PoolStats:
+        """A snapshot of the pool's counts. Synchronous; no I/O."""
+        return PoolStats(
+            ready=len(self._idle),
+            running=len(self._out),
+            restoring=len(self._pending),
+            waiting=self._n_waiting(),
+            max_size=None if self._fixed is not None else self._max,
+            restores_total=self._restores_total,
+            restore_failures_total=self._restore_failures_total,
+            waits_total=self._waits_total,
+            shrinks_total=self._shrinks_total,
+        )
 
     async def __aenter__(self) -> Self:
         if self._state != "new":
@@ -331,6 +462,9 @@ class SandboxPool:
             await _shielded(self._shutdown())
             raise
         self._state = "open"
+        if self._fixed is None and self._ttl is not None:
+            self._reaper = asyncio.create_task(self._reap())
+        self._refill()
         return self
 
     async def __aexit__(
@@ -345,9 +479,10 @@ class SandboxPool:
         """Run `code` in a fresh VM and return its Result.
 
         `timeout` (default 30 seconds) is one wall-clock deadline covering both
-        the wait for an idle VM and the run itself. If no VM becomes idle
-        before the deadline, TimeoutError is raised and no code ran. If the deadline passes during
-        the run, the host kills the VM and the Result has timed_out=True.
+        the wait for a ready VM and the run itself. If no VM becomes free
+        before the deadline, PoolExhausted (a TimeoutError) is raised and no
+        code ran. If the deadline passes during the run, the host kills the VM
+        and the Result has timed_out=True.
         """
         _check_code(code)
         timeout = _check_timeout(timeout)
@@ -357,8 +492,9 @@ class SandboxPool:
             return await sandbox._run(code, deadline - loop.time())
 
     def checkout(self, timeout: float) -> AbstractAsyncContextManager[Sandbox]:
-        """Check out one idle VM as a Sandbox, waiting up to `timeout` seconds
-        for one. The VM is destroyed when the block exits."""
+        """Check out one ready VM as a Sandbox, waiting up to `timeout` seconds
+        for one (PoolExhausted if none). The VM is destroyed when the block
+        exits."""
         return self._checkout(_check_timeout(timeout))
 
     # ------------------------------------------------------------------
@@ -386,14 +522,18 @@ class SandboxPool:
             raise IsolationError("engine returned no template")
         self._template = template
 
+        # Runs even when an elastic pool starts with no ready VM (min_size 0).
         await self._check_vmgenid()
 
+        initial = self._fixed if self._fixed is not None else self._min
         results = await asyncio.gather(
-            *(self._restore_one() for _ in range(self._size)), return_exceptions=True
+            *(self._restore_one() for _ in range(initial)), return_exceptions=True
         )
         failures = [r for r in results if isinstance(r, BaseException)]
+        self._restore_failures_total += len(failures)
         for r in results:
             if isinstance(r, _VM):
+                self._restores_total += 1
                 self._idle.append(r)  # destroyed by _shutdown if a sibling failed
         if failures:
             raise failures[0]
@@ -419,13 +559,14 @@ class SandboxPool:
         if self._state == "closed":
             return
         self._state = "closed"
-        async with self._cond:
-            self._cond.notify_all()
+        self._fail_waiters(lambda: RuntimeError("the pool is not open"))
 
-        pending = list(self._pending)
-        for task in pending:
+        tasks = list(self._pending)
+        if self._reaper is not None:
+            tasks.append(self._reaper)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
         # Running sandboxes are destroyed too; their run() gets the same task.
         live = list(self._live.values())
@@ -446,19 +587,31 @@ class SandboxPool:
             await stack.aclose()
 
     # ------------------------------------------------------------------
-    # Checkout and replacement
+    # Checkout and waiting
     # ------------------------------------------------------------------
 
     def _raise_if_broken(self) -> None:
         if self._broken is not None:
-            raise IsolationError("network event stream failed; traces would be incomplete") from (
-                self._broken
-            )
+            raise self._broken_error()
+
+    def _broken_error(self) -> IsolationError:
+        err = IsolationError("network event stream failed; traces would be incomplete")
+        err.__cause__ = self._broken
+        return err
 
     def _ensure_open(self) -> None:
         self._raise_if_broken()
         if self._state != "open":
             raise RuntimeError("the pool is not open")
+
+    def _n_waiting(self) -> int:
+        return sum(1 for f in self._waiters if not f.done())
+
+    def _fail_waiters(self, make: Callable[[], BaseException]) -> None:
+        while self._waiters:
+            fut = self._waiters.popleft()
+            if not fut.done():
+                fut.set_exception(make())
 
     @asynccontextmanager
     async def _checkout(self, timeout: float) -> AsyncIterator[Sandbox]:
@@ -468,39 +621,117 @@ class SandboxPool:
         finally:
             await _shielded(self._destroy(vm))
 
+    def _commit(self, vm: _VM) -> None:
+        """`vm` leaves the ready queue for a caller. Synchronous, so nothing
+        (the reaper included) can see it in between."""
+        self._out.add(vm.vm_id)
+        self._last_checkout = asyncio.get_running_loop().time()
+        if self._fixed is not None:
+            self._spawn_replacement()
+
     async def _take(self, timeout: float) -> _VM:
         self._ensure_open()
-        vm: _VM | None = None
+        if self._idle and self._n_waiting() == 0:
+            vm = self._idle.popleft()
+            self._commit(vm)
+            self._refill()
+            return vm
+
+        fut: asyncio.Future[_VM] = asyncio.get_running_loop().create_future()
+        self._waiters.append(fut)
+        self._waits_total += 1
+        self._refill()
         try:
             async with asyncio.timeout(timeout):
-                async with self._cond:
-                    while not self._idle:
-                        self._ensure_open()
-                        await self._cond.wait()
-                    self._ensure_open()
-                    vm = self._idle.popleft()
-                    self._spawn_replacement()
+                # Shielded so the timeout does not cancel `fut` behind our back:
+                # _abandon decides whether a VM was handed over.
+                return await asyncio.shield(fut)
         except TimeoutError:
+            vm = self._abandon(fut)
             if vm is not None:
-                return vm
-            msg = f"no idle sandbox within {timeout}s"
-            if self._last_restore_error is not None:
-                msg += f"; last restore failed: {self._last_restore_error!r}"
-            raise TimeoutError(msg) from None
+                return vm  # handed over just as the deadline passed
+            raise self._exhausted(timeout) from None
         except BaseException:
+            vm = self._abandon(fut)
             if vm is not None:
                 await _shielded(self._destroy(vm))
             raise
-        assert vm is not None
-        return vm
+
+    def _abandon(self, fut: asyncio.Future[_VM]) -> _VM | None:
+        """Withdraw a waiter. Returns the VM if one was already handed to it."""
+        if fut.done():
+            if not fut.cancelled() and fut.exception() is None:
+                return fut.result()
+            return None
+        fut.cancel()
+        with contextlib.suppress(ValueError):
+            self._waiters.remove(fut)
+        return None
+
+    def _exhausted(self, timeout: float) -> PoolExhausted:
+        s = self.stats()
+        msg = (
+            f"no idle sandbox within {timeout}s (ready {s.ready}, running {s.running}, "
+            f"restoring {s.restoring}, waiting {s.waiting}, max_size {s.max_size})"
+        )
+        if self._last_restore_error is not None:
+            msg += f"; last restore failed: {self._last_restore_error!r}"
+        return PoolExhausted(
+            msg,
+            ready=s.ready,
+            running=s.running,
+            restoring=s.restoring,
+            waiting=s.waiting,
+            max_size=s.max_size,
+        )
+
+    def _hand_out(self) -> None:
+        """Give ready VMs to waiting callers, oldest caller first."""
+        while self._idle and self._waiters:
+            fut = self._waiters.popleft()
+            if fut.done():
+                continue
+            vm = self._idle.popleft()
+            self._commit(vm)
+            fut.set_result(vm)
+
+    # ------------------------------------------------------------------
+    # Restores in the background
+    # ------------------------------------------------------------------
+
+    def _active(self) -> bool:
+        """Whether there was a checkout within idle_ttl seconds."""
+        if self._last_checkout is None:
+            return False
+        if self._ttl is None:
+            return True
+        return asyncio.get_running_loop().time() - self._last_checkout < self._ttl
+
+    def _refill(self) -> None:
+        """Elastic mode: start the restores the pool wants now, within
+        max_size and refill_concurrency. Synchronous; fixed mode does nothing
+        here (it replaces one VM per checkout instead)."""
+        if self._fixed is not None or self._state != "open" or self._broken is not None:
+            return
+        ready, restoring = len(self._idle), len(self._pending)
+        # Active: keep more than low_water on hand. Idle: keep min_size.
+        floor = self._low + 1 if self._active() else self._min
+        want = self._n_waiting() + floor - ready - restoring
+        room = self._max - (ready + len(self._out) + restoring + len(self._shrinking))
+        for _ in range(min(want, room, self._conc - restoring)):
+            self._spawn_replacement()
 
     def _spawn_replacement(self) -> None:
         task = asyncio.create_task(self._replace())
         self._pending.add(task)
-        task.add_done_callback(self._pending.discard)
+        task.add_done_callback(self._replace_done)
+
+    def _replace_done(self, task: asyncio.Task[None]) -> None:
+        self._pending.discard(task)
+        self._refill()
 
     async def _replace(self) -> None:
-        """Restore one VM into the idle queue, retrying with backoff until it
+        """Restore one VM into the ready queue, retrying with backoff until it
         succeeds or the pool closes. A failure never blocks other restores."""
         delay = self._retry_min
         while self._state == "open" and self._broken is None:
@@ -508,6 +739,7 @@ class SandboxPool:
                 vm = await self._restore_one()
             except Exception as exc:
                 self._last_restore_error = exc
+                self._restore_failures_total += 1
                 log.warning("replacement restore failed, retrying in %.1fs: %r", delay, exc)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, self._retry_max)
@@ -515,11 +747,49 @@ class SandboxPool:
             if self._state != "open":
                 await _shielded(self._destroy(vm))
                 return
-            async with self._cond:
-                self._idle.append(vm)
-                self._cond.notify()
+            self._restores_total += 1
             self._last_restore_error = None
+            # No longer restoring: counted as ready from here on, not both.
+            task = asyncio.current_task()
+            if task is not None:
+                self._pending.discard(task)  # type: ignore[arg-type]
+            self._idle.append(vm)
+            self._hand_out()
+            self._reap_kick.set()
             return
+
+    # ------------------------------------------------------------------
+    # Idle shrink (elastic mode with idle_ttl)
+    # ------------------------------------------------------------------
+
+    async def _reap(self) -> None:
+        """Destroy ready VMs above min_size once the pool has been idle for
+        idle_ttl seconds. Woken early when a restore lands."""
+        assert self._ttl is not None
+        loop = asyncio.get_running_loop()
+        while self._state == "open":
+            self._reap_kick.clear()
+            if self._active():
+                assert self._last_checkout is not None
+                wait = self._last_checkout + self._ttl - loop.time()
+            else:
+                self._shrink()
+                wait = self._ttl
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(max(wait, 0.001)):
+                    await self._reap_kick.wait()
+
+    def _shrink(self) -> None:
+        """Take ready VMs above min_size (and above what waiting callers need)
+        off the ready queue and destroy them. Synchronous, so a checkout can
+        never get a VM that is being shrunk, and checked-out VMs are never in
+        the ready queue."""
+        excess = len(self._idle) - self._min - self._n_waiting()
+        for _ in range(max(excess, 0)):
+            vm = self._idle.pop()  # newest first; any ready VM is equally fresh
+            self._shrinking.add(vm.vm_id)
+            self._shrinks_total += 1
+            self._destroy(vm)  # same teardown as after a run; held in vm.destroy_task
 
     # ------------------------------------------------------------------
     # One VM: restore and destroy
@@ -614,11 +884,14 @@ class SandboxPool:
         for _ in range(_TRACE_SETTLE_YIELDS):
             await asyncio.sleep(0)
         self._live.pop(vm.vm_id, None)
+        self._out.discard(vm.vm_id)
+        self._shrinking.discard(vm.vm_id)
         if released:
             self._release_index(vm.index)
         else:
             # Keep the uplink index out of use: something may still hold it.
             log.error("vm %s: not fully released; uplink %d retired", vm.vm_id, vm.index)
+        self._refill()  # room under max_size may have opened
 
     # ------------------------------------------------------------------
     # Trace
@@ -641,8 +914,7 @@ class SandboxPool:
         except Exception as exc:
             log.error("network event stream failed: %r", exc)
             self._broken = exc
-            async with self._cond:
-                self._cond.notify_all()
+            self._fail_waiters(self._broken_error)
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:
