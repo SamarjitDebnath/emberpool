@@ -1,4 +1,4 @@
-"""Summary statistics for timing samples. Pure functions, no I/O."""
+"""Summary statistics for timing and memory samples. Pure functions, no I/O."""
 
 from __future__ import annotations
 
@@ -43,3 +43,23 @@ def rate(count: int, elapsed: float) -> float | None:
     if elapsed <= 0:
         return None
     return count / elapsed
+
+
+def footprint(samples: Sequence[int]) -> dict[str, int] | None:
+    """n, p50, max and sum of per-VM byte counts, or None if there are none."""
+    if not samples:
+        return None
+    return {
+        "n": len(samples),
+        "p50": int(percentile(samples, 50)),  # always one of the samples
+        "max": max(samples),
+        "sum": sum(samples),
+    }
+
+
+def per_item(before: int | None, after: int | None, count: int) -> float | None:
+    """(before - after) / count: what each of `count` items took from a
+    host-wide figure. None when either figure is missing or count is 0."""
+    if before is None or after is None or count <= 0:
+        return None
+    return (before - after) / count
