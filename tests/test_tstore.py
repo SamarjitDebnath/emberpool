@@ -78,7 +78,19 @@ def template(settings: Settings, tmp_path: Path) -> Template:
     return build(settings, tmp_path / "jail" / "work")
 
 
+# Host facts the store reads from /proc, faked so unit tests run the same on
+# any host (macOS has no /proc). The vm test uses the real ones.
+TRUSTED_MOUNTS = [_wsl.Mount("/", "ext4", "/dev/test")]
+CPUINFO = "processor\t: 0\nmodel name\t: Test CPU\nflags\t\t: fpu sse\n"
+
+
 def store(settings: Settings, **kw) -> FileTemplateStore:
+    """A store using the fake host facts unless a test passes its own."""
+    cpuinfo = Path(settings.firecracker).parent / "cpuinfo"  # type: ignore[arg-type]
+    if not cpuinfo.exists():
+        cpuinfo.write_text(CPUINFO)
+    kw.setdefault("mounts", lambda: TRUSTED_MOUNTS)
+    kw.setdefault("cpuinfo", cpuinfo)
     return FileTemplateStore(settings.template_dir, settings, **kw)  # type: ignore[arg-type]
 
 
@@ -428,6 +440,16 @@ async def test_untrusted_filesystem_is_refused(settings, template) -> None:
     assert await load_fresh(settings, mounts=shared) is None
     assert await load_fresh(settings, mounts=lambda: None) is None
     assert await load_fresh(settings) is not None  # untouched by the refusals
+
+
+async def test_missing_mount_table_is_refused(settings, template, caplog) -> None:
+    # A host without a readable mount table (macOS has no /proc) fails closed.
+    with pytest.raises(StoreError, match="cannot read the mount table"):
+        async with store(settings, mounts=lambda: None) as s:
+            await s.save(0, template)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert await load_fresh(settings, mounts=lambda: None) is None
+    assert any("cannot read the mount table" in r.getMessage() for r in caplog.records)
 
 
 async def test_other_filesystem_than_jail_base_is_refused(settings, template) -> None:
