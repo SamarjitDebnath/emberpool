@@ -14,6 +14,10 @@ What has to agree, and where it is set here:
 - Template workdir and jailer chroot base must share a filesystem (clones get
   hard links), so the workdir is made inside the chroot base.
 - The engine's VMGenID check needs an exec client: the same VsockExecClient.
+- Saved templates (settings_store): the store hard-links the template's
+  files, so template_dir must be on the jail base's filesystem, as the
+  workdir is; the store checks this and refuses to save otherwise, and the
+  pool then serves its template unsaved.
 
 Shutdown order is the reverse of start: the pool (inside) destroys its VMs,
 then the tracer stops reading, then the network policy removes its table and
@@ -58,6 +62,7 @@ from emberpool._ledger import Entry, Ledger, is_vmm, recover
 from emberpool._names import validate_vm_id
 from emberpool._resolver import Lookup
 from emberpool._settings import Settings
+from emberpool._tstore import FileTemplateStore
 from emberpool._types import IsolationError, NetHandle, NetworkPolicy, Template, VMHandle
 from emberpool.engine import ExecClient
 from emberpool.exec_client import VsockExecClient
@@ -71,6 +76,7 @@ __all__ = [
     "engine_config",
     "real_backends",
     "settings_backends",
+    "settings_store",
     "table_name",
 ]
 
@@ -131,6 +137,15 @@ def settings_backends(settings: Settings) -> AbstractAsyncContextManager[Backend
     cfg = engine_config(settings)
     assert settings.prefix is not None
     return real_backends(cfg, prefix=settings.prefix, table=table_name(settings.prefix))
+
+
+def settings_store(settings: Settings) -> FileTemplateStore:
+    """The template store for resolved settings: saved templates in
+    settings.template_dir. Does no I/O until first used; the pool closes it
+    when it exits."""
+    if settings.template_dir is None:
+        raise ValueError("settings are not resolved")
+    return FileTemplateStore(settings.template_dir, settings)
 
 
 # -- ledger recording ---------------------------------------------------------------
