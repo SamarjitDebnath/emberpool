@@ -613,3 +613,148 @@ async def test_teardown_and_rebuild_templates_remove_the_store(tmp_path, templat
         assert any("in use by a running pool" in line for line in left)
     left = await _setup.teardown(layout, "ep", say=lines.append, cgroup_root=tmp_path / "cg", checks=False)
     assert left == [] and not layout.dir.exists()
+
+
+# -- vm: a pool started twice with one store ------------------------------------------------
+
+
+@pytest.mark.vm
+async def test_vm_saved_template_is_built_once_then_restored(test_prefix, monkeypatch, caplog) -> None:
+    import shutil
+    import signal
+    import tempfile
+
+    from emberpool import _firecracker as fcmod
+    from emberpool._firecracker import FirecrackerConfig, FirecrackerEngine
+    from emberpool._jailer import CGROUP_ROOT, JailerConfig
+    from tests.test_engine_vm import JAIL_UID, KNOWN_IDS, Namespaces, TestExec, _find_jailer, _our_vmm_pids, vid
+
+    fc_text = os.environ.get("EMBERPOOL_FC_DIR")
+    if not fc_text:
+        pytest.skip("EMBERPOOL_FC_DIR not set")
+    fc_dir = Path(fc_text)
+    jailer = _find_jailer(fc_dir)
+    rootfs = Path(os.environ.get("EMBERPOOL_TEST_ROOTFS", fc_dir / "ep-exec-rootfs.ext4"))
+    for path in (fc_dir / "firecracker", fc_dir / "Image", rootfs):
+        if not path.is_file():
+            pytest.skip(f"missing {path}")
+    if jailer is None:
+        pytest.skip(f"no jailer in {fc_dir}")
+
+    original = fcmod.new_vm_id
+
+    def recording() -> str:
+        vm_id = original()
+        KNOWN_IDS.add(f"tmpl-{vm_id}")
+        return vm_id
+
+    monkeypatch.setattr(fcmod, "new_vm_id", recording)
+    base = Path(tempfile.mkdtemp(prefix=f"{test_prefix}-", dir="/tmp"))
+    os.chmod(base, 0o755)
+    config = FirecrackerConfig(
+        jailer=JailerConfig(
+            jailer_bin=jailer,
+            firecracker_bin=fc_dir / "firecracker",
+            chroot_base=base / "j",
+            uid=JAIL_UID,
+            gid=JAIL_UID,
+            parent_cgroup=test_prefix,
+        ),
+        kernel_path=fc_dir / "Image",
+        rootfs_path=rootfs,
+        scratch_size_mib=64,
+        boot_timeout=120,
+    )
+    tdir = base / "templates"
+    settings = Settings(
+        firecracker=fc_dir / "firecracker", jailer=jailer, kernel=fc_dir / "Image", rootfs=rootfs,
+        jail_base=base / "j", jail_uid=JAIL_UID, jail_gid=JAIL_UID, prefix=test_prefix,
+        vcpus=config.vcpu_count, memory_mib=config.mem_size_mib, template_dir=tdir,
+    )  # fmt: skip
+    nets = Namespaces(test_prefix)
+    builds = 0
+
+    async def start_pool() -> Template:
+        """What a pool start does with a store: load, else build and save;
+        then restore a VM from the template and run code in it."""
+        nonlocal builds
+        engine = FirecrackerEngine(config, exec_client=TestExec())
+        async with FileTemplateStore(tdir, settings) as st:
+            tmpl = await st.load(0)
+            if tmpl is None:
+                builds += 1
+                ns = nets.make(f"t{builds}")
+                try:
+                    built = await engine.build_template(base / f"w{builds}", ns)
+                finally:
+                    nets.remove(ns)
+                tmpl = await st.save(0, built)
+                shutil.rmtree(base / f"w{builds}")  # the pool drops its workdir; the store keeps its links
+            assert tmpl.state_path.parent == tdir / "slot-0"
+            ns = nets.make("c")
+            vm = await engine.restore(tmpl, vid(), ns)
+            try:
+                for path in (tmpl.state_path, tmpl.mem_path, tmpl.rootfs_path, tmpl.scratch_path):
+                    st_ = os.stat(path)  # type: ignore[arg-type]
+                    # Sealed: the jail's hard link shares this inode, and the
+                    # jail user can neither write nor chmod it.
+                    assert (st_.st_uid, st_.st_gid, st_.st_mode & 0o777) == (0, JAIL_UID, 0o440)
+                from emberpool._jailer import IN_JAIL_MEM
+
+                in_jail = config.jailer.layout(vm.vm_id).host(IN_JAIL_MEM)
+                assert os.stat(in_jail).st_ino == os.stat(tmpl.mem_path).st_ino  # linked, not copied
+                result = await TestExec().run(vm.vsock_path, "print(6 * 7)", 30)
+                assert (result.stdout, result.exit_code) == ("42\n", 0)
+            finally:
+                await engine.kill(vm)
+                await engine.cleanup(vm)
+                nets.remove(ns)
+            assert engine.tracked() == []
+            return tmpl
+
+    try:
+        first = await start_pool()
+        assert builds == 1
+        second = await start_pool()
+        assert builds == 1 and second == first  # restored from the saved template
+
+        manifest_path = tdir / "slot-0" / "manifest.json"
+        doc = json.loads(manifest_path.read_bytes())
+        doc["firecracker_sha256"] = "0" * 64
+        rewrite_manifest(tdir / "slot-0", json.dumps(doc).encode())
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            await start_pool()
+        assert builds == 2
+        lines = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+        assert lines == [
+            "saved template 0 was built with Firecracker 000000000000; "
+            f"this host has {settings_sha(settings)[:12]}; rebuilding"
+        ]
+        await start_pool()
+        assert builds == 2  # one rebuild only
+
+        assert remove_store(tdir) == []
+        assert not tdir.exists()
+    finally:
+        nets.remove_all()
+        for pid in _our_vmm_pids():
+            os.kill(pid, signal.SIGKILL)
+        leftovers = {
+            "vmm": _our_vmm_pids(),
+            "jails": sorted(os.listdir(base / "j" / "firecracker")) if (base / "j" / "firecracker").is_dir() else [],
+            "sockets": [str(p) for p in base.rglob("*.sock")],
+            "tmp sockets": [str(p) for p in Path("/tmp").glob(f"fc-{test_prefix}*.sock")],
+        }
+        shutil.rmtree(base, ignore_errors=True)
+        try:
+            os.rmdir(CGROUP_ROOT / test_prefix)
+        except OSError:
+            pass
+    assert leftovers == {"vmm": [], "jails": [], "sockets": [], "tmp sockets": []}
+
+
+def settings_sha(settings: Settings) -> str:
+    import hashlib
+
+    return hashlib.sha256(Path(settings.firecracker).read_bytes()).hexdigest()  # type: ignore[arg-type]

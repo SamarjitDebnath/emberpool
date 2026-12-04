@@ -545,6 +545,13 @@ class FileTemplateStore:
         """Release the store lock. Idempotent."""
         await asyncio.to_thread(self._close_sync)
 
+    def __del__(self) -> None:
+        # Last resort if close() was never called; the lock dies with the fd.
+        fd, self._lock_fd = getattr(self, "_lock_fd", None), None
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
     def _close_sync(self) -> None:
         with self._mutex:
             self._closed = True
