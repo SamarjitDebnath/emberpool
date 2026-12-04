@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from emberpool import _settings
+from emberpool import _settings, _wsl
 from emberpool._names import CommandError, CommandResult, run_command
 
 __all__ = [
@@ -687,12 +687,44 @@ async def check(
     arch: str | None = None,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     root: bool | None = None,
+    wsl_root: Path | None = None,
 ) -> CheckReport:
     """Whether this host can run a pool with the settings it would get.
-    Read-only. One line per problem."""
+    Read-only. One line per problem. Under WSL, WSL-specific causes and their
+    fixes are added (`wsl_root` is where /proc, /dev and /sys are read; tests)."""
+    env = os.environ if environ is None else environ
+    rep = await _check_host(env, runner=runner, arch=arch, cgroup_root=cgroup_root, root=root)
+    if _wsl.is_wsl(wsl_root):
+        _add_wsl(rep, env, cgroup_root, wsl_root)
+    return rep
+
+
+def _add_wsl(rep: CheckReport, env: Mapping[str, str], cgroup_root: Path, wsl_root: Path | None) -> None:
     from emberpool import Settings
 
-    env = os.environ if environ is None else environ
+    paths: dict[str, Path] = {}
+    with contextlib.suppress(ValueError):
+        values, _, cfg = Settings()._merged(env)
+        if cfg is not None:
+            paths["setup folder"] = cfg.parent
+        for name in (*_settings._FILES, "jail_base"):
+            if isinstance(values.get(name), (str, Path)):
+                paths[name] = Path(str(values[name]))
+    diag = _wsl.diagnose(root=wsl_root, cgroup_root=cgroup_root, paths=paths)
+    rep.failures.extend(f for f in diag.failures if f not in rep.failures)
+    rep.warnings.extend(diag.warnings)
+
+
+async def _check_host(
+    env: Mapping[str, str],
+    *,
+    runner: Runner,
+    arch: str | None,
+    cgroup_root: Path,
+    root: bool | None,
+) -> CheckReport:
+    from emberpool import Settings
+
     rep = CheckReport()
     fail = rep.failures.append
     problem = _settings.platform_problem()
