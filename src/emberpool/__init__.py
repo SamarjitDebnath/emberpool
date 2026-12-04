@@ -6,6 +6,7 @@ The public API is exactly what this module exports.
 from emberpool._types import FilePolicy, FileRecord, IsolationError, PoolExhausted, PoolStats, Result
 from emberpool._settings import Settings
 from emberpool.pool import Sandbox, SandboxPool
+from emberpool.policy import Policy
 
 __all__ = [
     "SandboxPool",
@@ -17,4 +18,5 @@ __all__ = [
     "IsolationError",
     "PoolExhausted",
     "PoolStats",
+    "Policy",
 ]
