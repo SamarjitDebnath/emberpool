@@ -47,6 +47,8 @@ emberpool does not run on Windows itself: Firecracker, the jailer and the per-VM
 
 If Docker Engine runs inside the same Ubuntu distribution, its firewall needs the same exception as on any Docker host; see [Hosts with another firewall](#hosts-with-another-firewall-for-example-docker). Docker Desktop runs in its own WSL distribution and does not touch Ubuntu's firewall.
 
+To run the full test suite there from GitHub Actions, see [WSL2 test runner](ci-wsl-runner.md).
+
 ## Setting up with the emberpool command
 
 Installing the package gives an `emberpool` command that prepares a host in one step:
