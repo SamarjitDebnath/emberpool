@@ -58,7 +58,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Not in scope
 
-- Multi-host scheduling, clustering or persistence between runs. One host, one fixed-size pool.
+- Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
 - A blocking (sync) API. v0.1 is asyncio only.
 - File transfer into or out of the sandbox. Planned for v0.2.
 - Running without root. v0.1 must run as root on the host.
@@ -69,7 +69,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Known limitations
 
-- **Shared snapshot state.** Every clone resumes from the same memory image. Only the guest agent is warm in it; each run's code starts in a fresh `python3` process, so per-process state such as Python's `random` seed is not shared between sandboxes. The guest kernel reseeds its random number generator on restore (VMGenID), so `os.urandom` and `secrets` differ too.
+- **Shared snapshot state.** Every clone resumes from the same memory image. Only the guest agent is warm in it; each run's code starts in a fresh `python3` process, so per-process state such as Python's `random` seed is not shared between sandboxes. The guest kernel reseeds its random number generator on restore (VMGenID), so `os.urandom` and `secrets` differ too. The guest wall clock would also resume at snapshot time, so the agent sets it from the host's clock before every run.
 - **VMGenID depends on the guest kernel build.** On aarch64 the reseed needs a kernel whose VMGenID driver supports device tree. The supported kernel is verified; a different kernel may silently lose the reseed. emberpool will refuse to start if the template VM does not have the driver bound.
 - **Shared guest-kernel layout.** All clones in a pool come from one boot, so they share the guest kernel's KASLR layout until the pool restarts. This helps an attacker reuse a guest-kernel exploit across sandboxes; the boundary to the host is still KVM and the jailer. See the [threat model](decisions/0001-threat-model.md).
 - **Filesystem auditing is advisory.** The guest kernel owns the block device. The post-run file list shows end state only and misses files created and then deleted. The host never mounts the guest's disk; it reads it with userspace tools under size and entry limits.
@@ -78,4 +78,4 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Open questions
 
-- Growing the pool under load, and a privileged helper so the library need not run as root: both after v0.1.
+- A privileged helper so the library need not run as root.
