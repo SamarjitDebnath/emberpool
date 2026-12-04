@@ -5,16 +5,19 @@ to Firecracker, `ip` or `nft` itself.
 
 Lifecycle:
 
-    enter   start the event dispatcher, build the template in a template
-            namespace, restore one probe VM and refuse to start unless its
-            VMGenID driver is bound, destroy the probe, restore `size` VMs
-            (fixed mode) or `min_size` VMs (elastic mode).
+    enter   start the event dispatcher; for each of `templates` slots, load
+            a saved template from the store or build one from its own boot
+            in a template namespace; restore one probe VM from each and
+            refuse to start unless its VMGenID driver is bound, destroy the
+            probe; then restore `size` VMs (fixed mode) or `min_size` VMs
+            (elastic mode), each from a template picked at random.
     run     take a ready VM (waiting, first in first out, if none is ready),
             start restores in the background, run the code under a host
             deadline, destroy the VM, return its Result.
-    exit    stop restores and the reaper, destroy every VM the pool still
-            holds, stop the dispatcher, remove the work directory if the
-            pool made it.
+    exit    stop restores, the reaper and any template rebuild, destroy
+            every VM the pool still holds, remove the template files the
+            pool built, stop the dispatcher, remove the work directory if
+            the pool made it.
 
 Two modes. Fixed (`size`): every checkout starts one replacement restore, so
 `size` VMs stay ready and checked-out VMs are extra. Elastic (`max_size`):
@@ -25,6 +28,18 @@ The pool is active while there was a checkout within `idle_ttl` seconds; once
 it is idle, the reaper destroys ready VMs above `min_size`. Shrinking only
 ever takes VMs off the ready queue, synchronously, so it cannot race a
 checkout, and each shrunk VM goes through the same teardown as after a run.
+
+Templates. All clones of one template resume from one boot and share its
+guest kernel's address layout (KASLR). With `templates` > 1 the pool builds
+that many from separate boots and each restore picks one uniformly at random
+(`secrets`). With `template_max_age`, a rotation task replaces the oldest
+template once it is older than that: it builds and probes the replacement,
+swaps it in and retires the old one, whose files are removed once the last
+VM restored from it is destroyed. A failed rebuild leaves the old template
+serving and is retried with backoff; the pool never has fewer than
+`templates` templates serving. A TemplateStore (internal `_store`, see
+emberpool._tstore) keeps templates between pool starts, one per slot; files
+of stored templates belong to the store and are never removed by the pool.
 
 With a tracer (trace.TraceWriter, internal `_tracer`), each VM's network is
 registered with it before the VM is restored, and its trace is finished after
@@ -41,10 +56,13 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import errno
 import logging
 import math
+import secrets
 import shutil
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
@@ -55,6 +73,7 @@ from typing import Any, Literal, Protocol, Self, TypeVar
 from emberpool._names import new_vm_id
 from emberpool._protocol import MAX_CODE_BYTES, MAX_TIMEOUT
 from emberpool._settings import Settings
+from emberpool._tstore import NullStore, TemplateStore
 from emberpool._types import (
     MAX_UPLINKS,
     ConnEvent,
@@ -91,6 +110,18 @@ MAX_REFILL_CONCURRENCY = 16
 DEFAULT_IDLE_TTL = 300.0
 # Upper bound on idle_ttl, so the reaper's waits stay finite (rule 13).
 MAX_IDLE_TTL = 30 * 86400.0
+
+
+# Templates: at most this many per pool, each from its own boot.
+MAX_TEMPLATES = 8
+# Bound on templates * memory_mib. Every template's memory file is up to the
+# guest memory size, on disk and (while clones run) in the host page cache.
+MAX_TEMPLATE_MEMORY_MIB = 64 * 1024
+# Upper bound on template_max_age, so the rotation's waits stay finite (rule 13).
+MAX_TEMPLATE_AGE = 365 * 86400.0
+# Longest wait for restores in flight from a stored template before its slot
+# is overwritten by a rotation (each restore is bounded by _STEP_TIMEOUT).
+_SLOT_QUIET_TIMEOUT = 300.0
 
 
 class _Unset:
@@ -194,12 +225,41 @@ def _check_idle_ttl(value: object) -> float | None:
     return float(value)
 
 
+def _check_max_age(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("template_max_age must be a number of seconds or None")
+    if not math.isfinite(value) or not 0 < value <= MAX_TEMPLATE_AGE:
+        raise ValueError(
+            f"template_max_age must be in (0, {MAX_TEMPLATE_AGE}] seconds or None: {value!r}"
+        )
+    return float(value)
+
+
 def _check_code(code: object) -> str:
     if not isinstance(code, str):
         raise TypeError("code must be a str")
     if len(code.encode("utf-8", "surrogatepass")) > MAX_CODE_BYTES:
         raise ValueError(f"code is larger than {MAX_CODE_BYTES} bytes")
     return code
+
+
+@dataclass(eq=False)
+class _Tmpl:
+    """One template the pool restores from, and who still uses it.
+
+    owned_dir is the folder the pool built it in, removed when the template
+    is retired and no VM restored from it is left; None for a template whose
+    files belong to the store."""
+
+    slot: int
+    template: Template
+    born: float
+    owned_dir: Path | None
+    users: int = 0  # VMs restored (or restoring) from it, not yet destroyed
+    restoring: int = 0  # restores from it in flight
+    retired: bool = False
 
 
 @dataclass(eq=False)
@@ -216,6 +276,7 @@ class _VM:
     destroy_task: asyncio.Task[None] | None = None
     registered: bool = False
     report: _TraceReport | None = None
+    tmpl: _Tmpl | None = None
 
 
 class Sandbox:
@@ -310,12 +371,33 @@ class SandboxPool:
     and root filesystem are; fields left unset come from EMBERPOOL_*
     environment variables (see Settings). Use as an async context manager.
 
+    `templates` (1..8, default 1) templates are built at start, each from its
+    own boot and each checked for VMGenID before it serves; every restore
+    picks one uniformly at random, so clones do not all share one guest
+    kernel address layout. `template_max_age` (seconds, default None: never)
+    replaces a template once it is older than that, one at a time in the
+    background; a failed rebuild keeps the old template serving and is
+    retried with backoff. Cost: each template's memory file is up to the
+    guest memory size (`memory_mib`), plus a sparse copy of the root
+    filesystem and the scratch drive, on disk in the pool's work directory;
+    while clones run, each template's memory is also shared in the host page
+    cache. A rotation briefly holds one more template, and a retired one
+    stays until its last VM is destroyed. `templates * memory_mib` must not
+    exceed 64 GiB, and each build checks that the work directory has room
+    for one memory file. Template age counts from when this pool started
+    serving it.
+
     The keyword arguments starting with an underscore are internal (tests and
     engine wiring) and not part of the public API.
     """
 
     _retry_min = 0.1
     _retry_max = 10.0
+    # Template rotation: backoff after a failed rebuild, and the longest
+    # sleep between age checks.
+    _rebuild_retry_min = 5.0
+    _rebuild_retry_max = 600.0
+    _rotate_poll = 60.0
 
     def __init__(
         self,
@@ -328,11 +410,14 @@ class SandboxPool:
         low_water: int | None = _UNSET,
         refill_concurrency: int | None = _UNSET,
         idle_ttl: float | None = _UNSET,
+        templates: int = 1,
+        template_max_age: float | None = None,
         _engine: Engine | None = None,
         _netpolicy: NetPolicy | None = None,
         _exec: ExecClient | None = None,
         _workdir: Path | None = None,
         _tracer: _Tracer | None = None,
+        _store: TemplateStore | None = None,
     ) -> None:
         elastic_args = {
             "min_size": min_size,
@@ -375,8 +460,12 @@ class SandboxPool:
                 MAX_REFILL_CONCURRENCY,
             )
             self._ttl = _check_idle_ttl(DEFAULT_IDLE_TTL if idle_ttl is _UNSET else idle_ttl)
+        self._ntemplates = _check_count("templates", templates, 1, MAX_TEMPLATES)
+        self._max_age = _check_max_age(template_max_age)
         self._policy = NetworkPolicy.parse(network)
         given = (_engine, _netpolicy, _exec)
+        # Guest memory size, when known (real backends): bounds template cost.
+        self._memory_mib: int | None = None
         # Real backends, started on enter. Settings are checked here, before
         # anything exists, so a bad path fails without side effects.
         self._backends: AbstractAsyncContextManager[Any] | None = None
@@ -386,7 +475,15 @@ class SandboxPool:
 
             if settings is not None and not isinstance(settings, Settings):
                 raise TypeError("settings must be an emberpool.Settings")
-            self._backends = _wiring.settings_backends((settings or Settings()).resolve())
+            resolved = (settings or Settings()).resolve()
+            if resolved.memory_mib is not None:
+                self._memory_mib = resolved.memory_mib
+                if self._ntemplates * resolved.memory_mib > MAX_TEMPLATE_MEMORY_MIB:
+                    raise ValueError(
+                        f"templates * memory_mib must be at most {MAX_TEMPLATE_MEMORY_MIB} MiB: "
+                        f"{self._ntemplates} * {resolved.memory_mib}"
+                    )
+            self._backends = _wiring.settings_backends(resolved)
         elif any(g is None for g in given):
             raise TypeError("internal: pass all of _engine, _netpolicy and _exec, or none")
         elif settings is not None:
@@ -398,9 +495,19 @@ class SandboxPool:
         self._given_workdir = _workdir
         self._workdir: Path | None = None
         self._made_workdir = False
+        self._store: TemplateStore = NullStore() if _store is None else _store
 
         self._state: _State = "new"
-        self._template: Template | None = None
+        # Serving templates, one per slot (index = slot).
+        self._slots: list[_Tmpl] = []
+        # Retired templates whose files the pool still has to remove.
+        self._retired: list[_Tmpl] = []
+        self._tmpl_gen = 0
+        self._rotator: asyncio.Task[None] | None = None
+        self._rebuilds_total = 0
+        self._rebuild_failures_total = 0
+        # Clock for template age (tests replace it).
+        self._now: Callable[[], float] = time.monotonic
         self._live: dict[str, _VM] = {}
         # Ready VMs, oldest first.
         self._idle: collections.deque[_VM] = collections.deque()
@@ -450,7 +557,14 @@ class SandboxPool:
             restore_failures_total=self._restore_failures_total,
             waits_total=self._waits_total,
             shrinks_total=self._shrinks_total,
+            templates=len(self._slots),
+            template_rebuilds_total=self._rebuilds_total,
         )
+
+    @property
+    def _template(self) -> Template | None:
+        """The first slot's template (the only one when templates=1)."""
+        return self._slots[0].template if self._slots else None
 
     async def __aenter__(self) -> Self:
         if self._state != "new":
@@ -464,6 +578,8 @@ class SandboxPool:
         self._state = "open"
         if self._fixed is None and self._ttl is not None:
             self._reaper = asyncio.create_task(self._reap())
+        if self._max_age is not None:
+            self._rotator = asyncio.create_task(self._rotate())
         self._refill()
         return self
 
@@ -515,15 +631,20 @@ class SandboxPool:
             self._workdir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="ep-pool-"))
             self._made_workdir = True
 
-        async with self._net.template_netns() as netns:
-            async with asyncio.timeout(_BUILD_TIMEOUT):
-                template = await self._engine.build_template(self._workdir, netns)
-        if not isinstance(template, Template):
-            raise IsolationError("engine returned no template")
-        self._template = template
-
-        # Runs even when an elastic pool starts with no ready VM (min_size 0).
-        await self._check_vmgenid()
+        # One slot at a time: each build is a full boot. Every template is
+        # probed before it serves, even when an elastic pool starts with no
+        # ready VM (min_size 0).
+        for slot in range(self._ntemplates):
+            loaded = await self._load(slot)
+            if loaded is not None:
+                self._slots.append(loaded)
+                continue
+            built = await self._build(slot)
+            self._slots.append(built)  # removed by _shutdown if start fails later
+            saved = await self._save(built)
+            if saved is not built:
+                self._slots[slot] = saved
+                await self._retire(built)
 
         initial = self._fixed if self._fixed is not None else self._min
         results = await asyncio.gather(
@@ -539,10 +660,11 @@ class SandboxPool:
             raise failures[0]
         self._raise_if_broken()
 
-    async def _check_vmgenid(self) -> None:
-        """Restore one probe VM and require its vmgenid driver to be bound. The
-        probe is destroyed either way; it never serves a run (rule 15)."""
-        vm = await self._restore_one()
+    async def _check_vmgenid(self, tmpl: _Tmpl) -> None:
+        """Restore one probe VM from `tmpl` and require its vmgenid driver to
+        be bound. The probe is destroyed either way; it never serves a run
+        (rule 15)."""
+        vm = await self._restore_one(tmpl)
         try:
             assert vm.handle is not None
             async with asyncio.timeout(_STEP_TIMEOUT):
@@ -564,6 +686,8 @@ class SandboxPool:
         tasks = list(self._pending)
         if self._reaper is not None:
             tasks.append(self._reaper)
+        if self._rotator is not None:
+            tasks.append(self._rotator)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -572,6 +696,13 @@ class SandboxPool:
         live = list(self._live.values())
         await asyncio.gather(*(self._destroy(vm) for vm in live), return_exceptions=True)
         self._idle.clear()
+
+        # No VM is left: remove every template folder the pool built.
+        owned = [t for t in (*self._slots, *self._retired) if t.owned_dir is not None]
+        self._retired.clear()
+        for t in owned:
+            t.retired = True
+            await self._remove_dir(t.owned_dir)
 
         if self._dispatcher is not None:
             self._dispatcher.cancel()
@@ -792,6 +923,165 @@ class SandboxPool:
             self._destroy(vm)  # same teardown as after a run; held in vm.destroy_task
 
     # ------------------------------------------------------------------
+    # Templates: build, load, save, rotate, retire
+    # ------------------------------------------------------------------
+
+    async def _remove_dir(self, path: Path | None) -> None:
+        if path is not None:
+            await _shielded(asyncio.to_thread(shutil.rmtree, path, True))
+
+    def _check_room(self, workdir: Path) -> None:
+        """Fail before a build that cannot fit one memory file."""
+        if self._memory_mib is None:
+            return
+        need = self._memory_mib << 20
+        free = shutil.disk_usage(workdir).free
+        if free < need:
+            raise OSError(
+                errno.ENOSPC,
+                f"template build needs {self._memory_mib} MiB free in the work "
+                f"directory, {free >> 20} MiB left",
+            )
+
+    async def _build(self, slot: int) -> _Tmpl:
+        """Build a template for `slot` from its own boot, in its own folder,
+        and probe it. On any failure its folder is removed and nothing of it
+        is left."""
+        assert self._workdir is not None
+        self._tmpl_gen += 1
+        folder = self._workdir / f"tmpl-{slot}-{self._tmpl_gen}"
+        try:
+            await asyncio.to_thread(self._check_room, self._workdir)
+            async with self._net.template_netns() as netns:
+                async with asyncio.timeout(_BUILD_TIMEOUT):
+                    template = await self._engine.build_template(folder, netns)
+            if not isinstance(template, Template):
+                raise IsolationError("engine returned no template")
+            tmpl = _Tmpl(slot, template, self._now(), folder)
+            await self._check_vmgenid(tmpl)
+        except BaseException:
+            await self._remove_dir(folder)
+            raise
+        return tmpl
+
+    async def _load(self, slot: int) -> _Tmpl | None:
+        """The stored template for `slot`, probed, or None. A stored template
+        that fails its probe is discarded; the caller builds a fresh one."""
+        try:
+            async with asyncio.timeout(_BUILD_TIMEOUT):
+                loaded = await self._store.load(slot)
+        except Exception as exc:
+            log.error("template slot %d: load failed: %r", slot, exc)
+            return None
+        if loaded is None:
+            return None
+        if not isinstance(loaded, Template):
+            log.error("template slot %d: store returned no template", slot)
+            await self._discard(slot)
+            return None
+        tmpl = _Tmpl(slot, loaded, self._now(), None)
+        try:
+            await self._check_vmgenid(tmpl)
+        except Exception as exc:
+            log.error("template slot %d: stored template failed its probe: %r", slot, exc)
+            await self._discard(slot)
+            return None
+        return tmpl
+
+    async def _discard(self, slot: int) -> None:
+        try:
+            async with asyncio.timeout(_STEP_TIMEOUT):
+                await self._store.discard(slot)
+        except Exception as exc:
+            log.error("template slot %d: discard failed: %r", slot, exc)
+
+    async def _save(self, tmpl: _Tmpl) -> _Tmpl:
+        """Store a built, probed template. Returns the stored template, or
+        `tmpl` itself when the store kept its paths or the save failed."""
+        try:
+            async with asyncio.timeout(_BUILD_TIMEOUT):
+                saved = await self._store.save(tmpl.slot, tmpl.template)
+            if not isinstance(saved, Template):
+                raise TypeError(f"store returned {type(saved).__name__}, not a Template")
+        except Exception as exc:
+            log.error("template slot %d: save failed; serving it unsaved: %r", tmpl.slot, exc)
+            return tmpl
+        if saved == tmpl.template:
+            return tmpl
+        return _Tmpl(tmpl.slot, saved, tmpl.born, None)
+
+    async def _retire(self, tmpl: _Tmpl) -> None:
+        """No new restores from `tmpl`; its folder goes with its last VM."""
+        tmpl.retired = True
+        if tmpl.owned_dir is None:
+            return
+        if tmpl.users == 0:
+            await self._remove_dir(tmpl.owned_dir)
+        else:
+            self._retired.append(tmpl)
+
+    async def _swap(self, old: _Tmpl, new: _Tmpl) -> None:
+        self._slots[old.slot] = new  # synchronous: restores pick `new` from here on
+        await self._retire(old)
+
+    async def _rotate(self) -> None:
+        """Replace the oldest template once it is older than template_max_age,
+        one at a time. A failed rebuild keeps the old one serving and is
+        retried with backoff."""
+        assert self._max_age is not None
+        delay = self._rebuild_retry_min
+        while self._state == "open" and self._broken is None:
+            oldest = min(self._slots, key=lambda t: t.born)
+            wait = oldest.born + self._max_age - self._now()
+            if wait > 0:
+                await asyncio.sleep(min(wait, self._rotate_poll))
+                continue
+            self._rebuilds_total += 1
+            try:
+                new = await self._build(oldest.slot)
+            except Exception as exc:
+                self._rebuild_failures_total += 1
+                log.warning(
+                    "template slot %d: rebuild failed, old template keeps serving; "
+                    "retrying in %.1fs: %r",
+                    oldest.slot,
+                    delay,
+                    exc,
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, self._rebuild_retry_max)
+                continue
+            delay = self._rebuild_retry_min
+            await self._swap(oldest, new)
+            log.info("template slot %d: replaced", new.slot)
+            await self._save_rotated(new)
+
+    async def _save_rotated(self, new: _Tmpl) -> None:
+        """Save a rotated-in template to its slot. Waits first until no
+        restore is reading the slot's previous stored files."""
+        try:
+            async with asyncio.timeout(_SLOT_QUIET_TIMEOUT):
+                while self._slot_reading(new.slot):
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            log.error("template slot %d: restores still reading it; not saved", new.slot)
+            return
+        saved = await self._save(new)
+        if saved is not new and self._slots[new.slot] is new:
+            await self._swap(new, saved)
+
+    def _slot_reading(self, slot: int) -> bool:
+        """Whether a restore from a retired stored template of `slot` is in flight."""
+        return any(
+            vm.tmpl is not None
+            and vm.tmpl.slot == slot
+            and vm.tmpl.retired
+            and vm.tmpl.owned_dir is None
+            and vm.tmpl.restoring > 0
+            for vm in self._live.values()
+        )
+
+    # ------------------------------------------------------------------
     # One VM: restore and destroy
     # ------------------------------------------------------------------
 
@@ -813,11 +1103,22 @@ class SandboxPool:
             pass
         return vm_id
 
-    async def _restore_one(self) -> _VM:
-        if self._template is None:
+    def _pick(self) -> _Tmpl:
+        """A serving template, uniformly at random."""
+        if not self._slots:
             raise RuntimeError("no template")
+        return secrets.choice(self._slots)
+
+    async def _restore_one(self, tmpl: _Tmpl | None = None) -> _VM:
+        """Restore one VM from `tmpl`, or from a template picked at random."""
         index = await self._alloc_index()
-        vm = _VM(self._new_vm_id(), index)
+        try:
+            t = tmpl if tmpl is not None else self._pick()
+        except BaseException:
+            self._release_index(index)
+            raise
+        vm = _VM(self._new_vm_id(), index, tmpl=t)
+        t.users += 1  # released in _destroy_steps
         self._live[vm.vm_id] = vm
         try:
             async with asyncio.timeout(_STEP_TIMEOUT):
@@ -830,8 +1131,12 @@ class SandboxPool:
                 vm.registered = True
                 async with asyncio.timeout(_STEP_TIMEOUT):
                     await self._tracer.register(net)
-            async with asyncio.timeout(_STEP_TIMEOUT):
-                handle = await self._engine.restore(self._template, vm.vm_id, net.netns)
+            t.restoring += 1
+            try:
+                async with asyncio.timeout(_STEP_TIMEOUT):
+                    handle = await self._engine.restore(t.template, vm.vm_id, net.netns)
+            finally:
+                t.restoring -= 1
             vm.handle = handle
             if handle.vm_id != vm.vm_id or handle.netns != net.netns:
                 raise IsolationError(f"restore returned a VM outside its namespace: {handle!r}")
@@ -892,6 +1197,14 @@ class SandboxPool:
             # Keep the uplink index out of use: something may still hold it.
             log.error("vm %s: not fully released; uplink %d retired", vm.vm_id, vm.index)
         self._refill()  # room under max_size may have opened
+        t, vm.tmpl = vm.tmpl, None
+        if t is not None and released:
+            # A VM not fully released keeps its template's files until exit.
+            t.users -= 1
+            if t.retired and t.users == 0 and t in self._retired:
+                self._retired.remove(t)
+                if t.owned_dir is not None:
+                    await self._remove_dir(t.owned_dir)
 
     # ------------------------------------------------------------------
     # Trace
