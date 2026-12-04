@@ -3,8 +3,14 @@
 
 Listens on AF_VSOCK port 1024 and serves one connection at a time:
 
-    read one request frame -> run the code in a python3 subprocess
-    -> write one response frame -> close
+    read one request frame -> set the guest clock to the host's time
+    -> run the code in a python3 subprocess -> write one response frame -> close
+
+Every clone resumes with the wall clock of the template's snapshot, which may
+be hours old. Each request carries the host's time (host_time_ns), and the
+agent sets CLOCK_REALTIME to it before starting the code. This is a
+convenience for the code (TLS checks, timestamps), not a control: if setting
+the clock fails, the agent logs it on its own stderr and runs the code anyway.
 
 The wire format lives in _protocol.py next to this file, an exact copy of
 emberpool/_protocol.py (a host test checks the copy is identical).
@@ -302,6 +308,17 @@ def flush_disk(timeout: float = SYNC_TIMEOUT) -> bool:
 # --------------------------------------------------------------------------
 
 
+def set_clock(host_time_ns: int) -> bool:
+    """Set the guest wall clock to the host's time. Returns False, after
+    logging to the agent's own stderr, if the clock cannot be set."""
+    try:
+        time.clock_settime_ns(time.CLOCK_REALTIME, host_time_ns)
+    except (OSError, ValueError, OverflowError) as e:
+        log(f"cannot set the clock: {e}")
+        return False
+    return True
+
+
 def handle_connection(conn: socket.socket, run: RunFn = run_code) -> bool:
     """Serve one request on an accepted connection. Returns True if a reply was
     sent. Bad or missing requests close the connection without a reply."""
@@ -320,6 +337,7 @@ def handle_connection(conn: socket.socket, run: RunFn = run_code) -> bool:
     except proto.ProtocolError as e:
         log(f"bad request: {e}")
         return False
+    set_clock(req.host_time_ns)
     stdout, stderr, exit_code = run(req.code, req.timeout)
     if not flush_disk():
         log("disk flush did not finish in time")

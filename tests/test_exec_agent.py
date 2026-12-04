@@ -31,6 +31,17 @@ def _load_agent() -> ModuleType:
 
 agent = _load_agent()
 proto = agent.proto
+_real_set_clock = agent.set_clock
+T = 1_700_000_000_000_000_000
+
+
+@pytest.fixture(autouse=True)
+def clock_calls(monkeypatch) -> list[int]:
+    """Never set the clock of the machine running the tests (they may run as
+    root): record the calls instead."""
+    calls: list[int] = []
+    monkeypatch.setattr(agent, "set_clock", lambda ns: calls.append(ns) or True)
+    return calls
 
 
 def run(code: str, timeout: float = 10.0) -> tuple[str, str, int]:
@@ -309,17 +320,66 @@ def test_handle_passes_timeout():
         struct.pack(">I", 0),  # empty frame
         struct.pack(">I", 10) + b"abc",  # short payload
         proto.frame(b"not json"),
-        proto.frame(b'{"v":2,"code":"x","timeout":1}'),
-        proto.frame(b'{"v":1,"code":"x","timeout":1,"files":[]}'),
-        proto.frame(b'{"v":1,"code":"x","timeout":-1}'),
+        proto.frame(b'{"v":3,"code":"x","timeout":1,"host_time_ns":1700000000000000000}'),
+        proto.frame(b'{"v":1,"code":"x","timeout":1,"host_time_ns":1700000000000000000}'),
+        proto.frame(b'{"v":1,"code":"x","timeout":1}'),  # a v0.1 host
+        proto.frame(b'{"v":2,"code":"x","timeout":1}'),  # no host_time_ns
+        proto.frame(b'{"v":2,"code":"x","timeout":1,"host_time_ns":true}'),
+        proto.frame(b'{"v":2,"code":"x","timeout":1,"host_time_ns":0}'),
+        proto.frame(b'{"v":2,"code":"x","timeout":1,"host_time_ns":1.7e18}'),
+        proto.frame(b'{"v":2,"code":"x","timeout":1,"host_time_ns":1700000000000000000,"files":[]}'),
+        proto.frame(b'{"v":2,"code":"x","timeout":-1,"host_time_ns":1700000000000000000}'),
     ],
 )
-def test_handle_bad_request_closes_without_reply(raw):
+def test_handle_bad_request_closes_without_reply(raw, clock_calls):
     def must_not_run(code, timeout):
         raise AssertionError("ran code from a bad request")
 
     sent, reply = _serve_one(raw, must_not_run)
     assert (sent, reply) == (False, b"")
+    assert clock_calls == []  # a bad request never touches the clock
+
+
+def test_handle_sets_clock_before_run(clock_calls):
+    order: list[object] = []
+
+    def run_fn(code, timeout):
+        order.append(("run", list(clock_calls)))
+        return "", "", 0
+
+    sent, _ = _serve_one(proto.encode_request("x", 5, T), run_fn)
+    assert sent
+    assert order == [("run", [T])]
+
+
+def test_set_clock_sets_realtime(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent.time, "clock_settime_ns", lambda clk, ns: calls.append((clk, ns)), raising=False)
+    assert _real_set_clock(T) is True
+    assert calls == [(agent.time.CLOCK_REALTIME, T)]
+
+
+@pytest.mark.parametrize("exc", [PermissionError(1, "Operation not permitted"), OSError(22, "bad"), OverflowError()])
+def test_set_clock_failure_is_logged_not_raised(monkeypatch, capsys, exc):
+    def fail(clk, ns):
+        raise exc
+
+    monkeypatch.setattr(agent.time, "clock_settime_ns", fail, raising=False)
+    assert _real_set_clock(T) is False
+    assert "cannot set the clock" in capsys.readouterr().err
+
+
+def test_handle_runs_code_when_clock_cannot_be_set(monkeypatch, capsys):
+    def fail(clk, ns):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(agent, "set_clock", _real_set_clock)
+    monkeypatch.setattr(agent.time, "clock_settime_ns", fail, raising=False)
+    sent, reply = _serve_one(proto.encode_request("x", 5, T))
+    assert sent
+    # The run goes ahead, and the failure stays out of the result.
+    assert proto.decode_response(_payload(reply)) == proto.Response("ran x\n", "", 0)
+    assert "cannot set the clock" in capsys.readouterr().err
 
 
 def test_handle_peer_gone_before_reply():

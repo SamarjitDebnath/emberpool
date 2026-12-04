@@ -10,6 +10,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -125,20 +126,49 @@ async def test_sends_request_frame():
         seen.append(proto.decode_request(proto.recv_frame(s)))
         s.sendall(proto.encode_response("", "", 0))
 
+    before = time.time_ns()
     await _run(firecracker_ok(then), code="x = 1", timeout=7)
-    assert seen == [proto.Request("x = 1", 7.0)]
+    after = time.time_ns()
+    assert [(r.code, r.timeout) for r in seen] == [("x = 1", 7.0)]
+    assert before <= seen[0].host_time_ns <= after
+
+
+async def test_host_time_taken_after_handshake():
+    # The clock is read right before the frame is sent, not when run() starts:
+    # a slow handshake must not make the guest clock lag.
+    seen = []
+
+    def then(s):
+        time.sleep(0.3)  # a slow guest accept, after the handshake reply
+        seen.append(proto.decode_request(proto.recv_frame(s)))
+        s.sendall(proto.encode_response("", "", 0))
+
+    def slow_firecracker(s):
+        assert s.recv(64) == b"CONNECT 1024\n"
+        time.sleep(0.3)
+        s.sendall(b"OK 1\n")
+        then(s)
+
+    before = time.time_ns()
+    await _run(slow_firecracker)
+    assert seen[0].host_time_ns >= before + 250_000_000
 
 
 async def test_end_to_end_with_agent():
     import sys
 
     agent = _load_agent()
+    clock = []
+    # Never set the clock of the machine running the tests (they may run as root).
+    agent.set_clock = clock.append
 
     def then(s):
         agent.handle_connection(s, lambda code, t: agent.run_code(code, t, python=sys.executable))
 
+    before = time.time_ns()
     res = await _run(firecracker_ok(then), code="print(1+1)")
     assert res == ExecResult("2\n", "", 0)
+    assert len(clock) == 1 and before <= clock[0] <= time.time_ns()
 
 
 # --------------------------------------------------------------------------
@@ -203,10 +233,11 @@ async def test_oversized_frame_rejected_before_read():
     "payload",
     [
         b"not json",
-        b'{"v":2,"stdout":"","stderr":"","exit_code":0}',
-        b'{"v":1,"stdout":"","stderr":"","exit_code":0,"extra":1}',
-        b'{"v":1,"stdout":"","stderr":"","exit_code":true}',
-        b'{"v":1,"stdout":1,"stderr":"","exit_code":0}',
+        b'{"v":1,"stdout":"","stderr":"","exit_code":0}',
+        b'{"v":3,"stdout":"","stderr":"","exit_code":0}',
+        b'{"v":2,"stdout":"","stderr":"","exit_code":0,"extra":1}',
+        b'{"v":2,"stdout":"","stderr":"","exit_code":true}',
+        b'{"v":2,"stdout":1,"stderr":"","exit_code":0}',
     ],
 )
 async def test_bad_reply_payload(payload):

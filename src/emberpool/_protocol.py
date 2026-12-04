@@ -7,12 +7,17 @@ A frame is a 4-byte big-endian unsigned length followed by that many bytes of
 UTF-8 JSON. The length is checked against MAX_FRAME before anything is read
 or allocated.
 
-Request  {"v": 1, "code": str, "timeout": number, "files": null}
-Response {"v": 1, "stdout": str, "stderr": str, "exit_code": int}
+Request  {"v": 2, "code": str, "timeout": number, "host_time_ns": int, "files": null}
+Response {"v": 2, "stdout": str, "stderr": str, "exit_code": int}
 
-"files" is reserved for v0.2. In v0.1 it may be absent or null; anything else
-is rejected. Decoding is strict: exact key sets, exact types, no NaN or
-Infinity, no duplicate keys, unknown versions rejected.
+"host_time_ns" is the host's wall clock (time.time_ns()) taken just before the
+request is sent; the agent sets the guest clock to it before running the code,
+because a clone restored from an old snapshot resumes with the snapshot's
+time. It must be an integer (not a bool) in [HOST_TIME_MIN_NS, HOST_TIME_MAX_NS).
+
+"files" is reserved for file transfer. For now it may be absent or null;
+anything else is rejected. Decoding is strict: exact key sets, exact types, no
+NaN or Infinity, no duplicate keys, unknown versions (including v1) rejected.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import json
 import math
 import socket
 import struct
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +38,8 @@ __all__ = [
     "MAX_CODE_BYTES",
     "MAX_OUTPUT_BYTES",
     "MAX_TIMEOUT",
+    "HOST_TIME_MIN_NS",
+    "HOST_TIME_MAX_NS",
     "ProtocolError",
     "Request",
     "Response",
@@ -45,7 +53,7 @@ __all__ = [
     "recv_frame",
 ]
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 HEADER_SIZE = 4
 _HEADER = struct.Struct(">I")
 
@@ -58,9 +66,13 @@ MAX_CODE_BYTES = 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 MAX_TIMEOUT = 24 * 3600.0
 _EXIT_CODE_RANGE = (-(2**31), 2**31 - 1)
+# Sane bounds for host_time_ns: 2020-01-01T00:00:00Z inclusive to
+# 2100-01-01T00:00:00Z exclusive, in nanoseconds since the epoch.
+HOST_TIME_MIN_NS = 1_577_836_800 * 10**9
+HOST_TIME_MAX_NS = 4_102_444_800 * 10**9
 
-_REQUEST_KEYS = frozenset({"v", "code", "timeout", "files"})
-_REQUEST_REQUIRED = frozenset({"v", "code", "timeout"})
+_REQUEST_KEYS = frozenset({"v", "code", "timeout", "host_time_ns", "files"})
+_REQUEST_REQUIRED = frozenset({"v", "code", "timeout", "host_time_ns"})
 _RESPONSE_KEYS = frozenset({"v", "stdout", "stderr", "exit_code"})
 
 
@@ -72,6 +84,7 @@ class ProtocolError(ValueError):
 class Request:
     code: str
     timeout: float
+    host_time_ns: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +208,14 @@ def _check_timeout(value: object) -> float:
     return float(value)
 
 
+def _check_host_time(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProtocolError("host_time_ns must be an integer")
+    if not HOST_TIME_MIN_NS <= value < HOST_TIME_MAX_NS:
+        raise ProtocolError(f"host_time_ns out of range: {value}")
+    return value
+
+
 def _check_exit_code(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ProtocolError("exit_code must be an integer")
@@ -204,10 +225,28 @@ def _check_exit_code(value: object) -> int:
     return value
 
 
-def encode_request(code: str, timeout: float) -> bytes:
-    """Build a complete request frame (header included)."""
-    req = Request(_check_str("code", code, MAX_CODE_BYTES), _check_timeout(timeout))
-    return frame(_dumps({"v": PROTOCOL_VERSION, "code": req.code, "timeout": req.timeout, "files": None}))
+def encode_request(code: str, timeout: float, host_time_ns: int | None = None) -> bytes:
+    """Build a complete request frame (header included). `host_time_ns`
+    defaults to time.time_ns() now; senders pass it explicitly when they
+    encode just before sending."""
+    if host_time_ns is None:
+        host_time_ns = time.time_ns()
+    req = Request(
+        _check_str("code", code, MAX_CODE_BYTES),
+        _check_timeout(timeout),
+        _check_host_time(host_time_ns),
+    )
+    return frame(
+        _dumps(
+            {
+                "v": PROTOCOL_VERSION,
+                "code": req.code,
+                "timeout": req.timeout,
+                "host_time_ns": req.host_time_ns,
+                "files": None,
+            }
+        )
+    )
 
 
 def decode_request(payload: bytes) -> Request:
@@ -218,8 +257,12 @@ def decode_request(payload: bytes) -> Request:
         raise ProtocolError(f"bad request keys: {sorted(keys)}")
     _check_version(data)
     if data.get("files") is not None:
-        raise ProtocolError("files is not supported in protocol v1")
-    return Request(_check_str("code", data["code"], MAX_CODE_BYTES), _check_timeout(data["timeout"]))
+        raise ProtocolError(f"files is not supported in protocol v{PROTOCOL_VERSION}")
+    return Request(
+        _check_str("code", data["code"], MAX_CODE_BYTES),
+        _check_timeout(data["timeout"]),
+        _check_host_time(data["host_time_ns"]),
+    )
 
 
 def encode_response(stdout: str, stderr: str, exit_code: int) -> bytes:
