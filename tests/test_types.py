@@ -206,8 +206,9 @@ def test_handles_validate_names(tmp_path):
 def test_result_error_defaults_to_none():
     r = Result("out", "", 0, False, Trace(), ())
     assert r.error is None
-    # The new field is last, so positional construction is unchanged.
-    assert [f for f in Result.__dataclass_fields__][-1] == "error"
+    # error came after the original six fields, so positional construction is
+    # unchanged; fields added later (file transfer) follow it, with defaults.
+    assert list(Result.__dataclass_fields__)[6] == "error"
 
 
 @pytest.mark.parametrize("error", ["timeout", "agent"])

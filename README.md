@@ -23,7 +23,7 @@ async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") 
         print(event)
 ```
 
-> **Status: alpha (0.1.2).** v0.1 is implemented, and the full test suite passes on aarch64 and x86_64 under nested virtualization. Expect bugs: it has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
+> **Status: alpha (0.2.0).** v0.2 is implemented, and the full test suite passes on aarch64 and x86_64 under nested virtualization. Expect bugs: it has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
 
 ## Why
 
@@ -59,6 +59,8 @@ Networking is deny-by-default. When you allowlist domain names, emberpool's own 
 | `timed_out` | Host | The host killed the VM |
 | `error` | Host | `None` if the guest returned a result; `"timeout"` or `"agent"` otherwise |
 | `file_changes` | Host reads the scratch drive (never mounts it) | Advisory; end state only |
+| `files_in`, `files_out`, `outputs_refused` | Host: what it sent, and what it read from the scratch drive after the kill | Recorded on the host |
+| `outputs` | Output files, read by the host only when asked (needs a `FilePolicy`) | Content written by sandboxed code; untrusted |
 | `stdout`, `stderr`, `exit_code` | Guest agent | Convenience; code in the sandbox can forge them |
 
 ## Requirements
@@ -206,7 +208,6 @@ docs/                scope, setup, API, decisions, engineering rules
 
 - Single host, one fixed-size pool per host: a second pool on the same host refuses to start. This includes web servers that fork workers (`uvicorn --workers 4`, `gunicorn -w 4`): each worker starts its own pool and every worker after the first fails, so run a single worker; the pool is async and one process serves concurrent requests. No clustering or persistence between runs.
 - asyncio only; no blocking API in v0.1.
-- No file transfer into or out of the sandbox yet (planned for v0.2).
 - The file-change list shows end state only and misses files created and then deleted. It relies on the guest flushing its disk before replying, so code in the sandbox can hide changes from it.
 - Verified on aarch64 and x86_64, both only under nested virtualization; not yet on bare metal.
 

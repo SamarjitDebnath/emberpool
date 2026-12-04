@@ -6,10 +6,11 @@ import ipaddress
 import json
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from types import MappingProxyType
+from typing import Any, Literal, NamedTuple
 
 from emberpool._names import (
     validate_domain,
@@ -17,6 +18,7 @@ from emberpool._names import (
     validate_netns,
     validate_vm_id,
 )
+from emberpool._protocol import MAX_FILES, MAX_IN_BYTES
 
 __all__ = [
     "TAP_NAME",
@@ -35,12 +37,18 @@ __all__ = [
     "EmberpoolError",
     "IsolationError",
     "ExecError",
+    "PoolExhausted",
+    "PoolStats",
     "NetworkPolicy",
     "DnsEvent",
     "ConnEvent",
     "Event",
     "Trace",
     "ExecResult",
+    "FilePolicy",
+    "FileRecord",
+    "MAX_OUT_BYTES",
+    "OUTPUT_REFUSALS",
     "Result",
     "Template",
     "VMHandle",
@@ -98,6 +106,61 @@ class IsolationError(EmberpoolError):
 
 class ExecError(EmberpoolError):
     """The exec channel failed: refused, short read, bad or oversized frame."""
+
+
+class PoolExhausted(TimeoutError):
+    """No sandbox became free before the deadline of run() or checkout().
+
+    A TimeoutError, so existing `except TimeoutError` handlers keep working.
+    The attributes are host facts at the moment the deadline passed: VMs
+    ready, running (checked out) and restoring, other callers still waiting,
+    and the pool's max_size (None for a fixed-size pool). No code ran.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        ready: int,
+        running: int,
+        restoring: int,
+        waiting: int,
+        max_size: int | None,
+    ) -> None:
+        super().__init__(message)
+        self.ready = ready
+        self.running = running
+        self.restoring = restoring
+        self.waiting = waiting
+        self.max_size = max_size
+
+
+@dataclass(frozen=True, slots=True)
+class PoolStats:
+    """A snapshot of a SandboxPool, from SandboxPool.stats().
+
+    ready, running, restoring, waiting: VMs idle and ready, VMs checked out
+    and not yet destroyed, restores in flight (including ones backing off
+    after a failure), and callers waiting for a VM. max_size is None for a
+    fixed-size pool. The *_total counters count since the pool started:
+    successful restores (the VMGenID probe excluded), failed restore attempts,
+    checkouts that had to wait, and ready VMs destroyed by idle shrinking.
+    templates is the number of templates serving restores, and
+    template_rebuilds_total counts templates built after the pool started
+    (rotation and replacement), successful or not.
+    """
+
+    ready: int
+    running: int
+    restoring: int
+    waiting: int
+    max_size: int | None
+    restores_total: int
+    restore_failures_total: int
+    waits_total: int
+    shrinks_total: int
+    templates: int = 1
+    template_rebuilds_total: int = 0
 
 
 # --------------------------------------------------------------------------
@@ -355,6 +418,63 @@ class ExecResult:
     exit_code: int
 
 
+_MiB = 1024 * 1024
+# Ceiling for FilePolicy.max_out_bytes: output bytes are held in host memory.
+MAX_OUT_BYTES = 64 * _MiB
+# The only reasons an output can be refused with, all written by the host.
+OUTPUT_REFUSALS = frozenset({"missing", "not a regular file", "too large"})
+
+
+def _policy_int(name: str, value: object, hi: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= hi:
+        raise ValueError(f"FilePolicy.{name} must be an int in 1..{hi}: {value!r}")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class FilePolicy:
+    """Whether a pool may move files into or out of its sandboxes. Off unless
+    a pool is given one, and each direction is off unless enabled here.
+
+    inbound:       run(files=...) may push files into <workdir>/in/.
+    outbound:      run(outputs=[...]) may pull the named files from
+                   <workdir>/out/, read by the host after the VM is killed.
+    max_in_bytes:  total input bytes per run (at most 8 MiB, so the request
+                   always fits in one frame).
+    max_out_bytes: bytes per output file and in total per run (at most 64 MiB).
+    max_files:     input files per run, and output paths per run (at most 256).
+    """
+
+    inbound: bool = False
+    outbound: bool = False
+    max_in_bytes: int = 8 * _MiB
+    max_out_bytes: int = 8 * _MiB
+    max_files: int = 64
+
+    def __post_init__(self) -> None:
+        for name in ("inbound", "outbound"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"FilePolicy.{name} must be a bool")
+        _policy_int("max_in_bytes", self.max_in_bytes, MAX_IN_BYTES)
+        _policy_int("max_out_bytes", self.max_out_bytes, MAX_OUT_BYTES)
+        _policy_int("max_files", self.max_files, MAX_FILES)
+
+
+class FileRecord(NamedTuple):
+    """One file that moved, as the host measured it: relative path, size in
+    bytes and the lowercase hex SHA-256 of its content."""
+
+    path: str
+    size: int
+    sha256: str
+
+
+def _frozen_map(value: object, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"Result.{name} must be a mapping")
+    return MappingProxyType(dict(value))
+
+
 @dataclass(frozen=True, slots=True)
 class Result:
     """What SandboxPool.run returns.
@@ -362,6 +482,13 @@ class Result:
     stdout, stderr, exit_code: guest-reported, untrusted.
     timed_out, trace, error: host-observed.
     file_changes: advisory, end state only.
+
+    File transfer (only with a FilePolicy), all recorded on the host:
+    files_in: the input files sent, as FileRecords. files_out: the outputs
+    read, as FileRecords. outputs: output path -> content (untrusted bytes,
+    held in memory only). outputs_refused: output path -> fixed reason, one of
+    OUTPUT_REFUSALS ("missing", "not a regular file", "too large"), never
+    guest text.
 
     error is None when the guest returned a result. Otherwise it is a short
     reason written by the host, never guest text: "timeout" when the host
@@ -377,10 +504,21 @@ class Result:
     trace: Trace
     file_changes: tuple[str, ...]
     error: str | None = None
+    files_in: tuple[FileRecord, ...] = ()
+    files_out: tuple[FileRecord, ...] = ()
+    outputs: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
+    outputs_refused: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         if self.error not in (None, "timeout", "agent"):
             raise ValueError(f"Result.error must be None, 'timeout' or 'agent': {self.error!r}")
+        object.__setattr__(self, "files_in", tuple(self.files_in))
+        object.__setattr__(self, "files_out", tuple(self.files_out))
+        object.__setattr__(self, "outputs", _frozen_map(self.outputs, "outputs"))
+        object.__setattr__(self, "outputs_refused", _frozen_map(self.outputs_refused, "outputs_refused"))
+        for reason in self.outputs_refused.values():
+            if reason not in OUTPUT_REFUSALS:
+                raise ValueError(f"Result.outputs_refused reason not allowed: {reason!r}")
 
 
 # --------------------------------------------------------------------------

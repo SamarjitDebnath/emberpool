@@ -4,7 +4,7 @@ The public Python API.
 
 Related: [scope](00-scope.md) · [setup](10-setup.md) · [decisions](30-decisions.md)
 
-> **Pre-release.** This page describes the v0.1 API as implemented. Names and signatures may still change before the first release.
+> **Alpha.** This page describes the 0.2 API as implemented. Names and signatures may change in a 0.x minor release; see the changelog.
 
 ## Public surface
 
@@ -17,6 +17,10 @@ Only these names, exported from `emberpool`, are public and stable once released
 | `Result` | What a run returns: output, exit code and network trace |
 | `Settings` | Where the backend files are and how sandboxes are named |
 | `IsolationError` | Raised when the host cannot set up or verify a sandbox's isolation |
+| `PoolExhausted` | A `TimeoutError` raised when no VM became free before the deadline |
+| `PoolStats` | What `SandboxPool.stats()` returns: the pool's current counts |
+| `FilePolicy` | Turns on file transfer for a pool, per direction, with size and count limits |
+| `FileRecord` | One transferred file as the host measured it: path, size, SHA-256 |
 
 Everything else, including modules whose names start with `_`, is internal.
 
@@ -95,6 +99,15 @@ async with SandboxPool(size=2, settings=settings) as pool:
     ...
 ```
 
+### Grow under load, shrink when idle
+
+```python
+# One VM ready when quiet, up to 8 under a burst, back to 1 after 5 idle minutes.
+async with SandboxPool(min_size=1, max_size=8) as pool:
+    results = await asyncio.gather(*(pool.run(c, timeout=60) for c in codes))
+    print(pool.stats())   # ready, running, restoring, waiting, counters
+```
+
 ### Hold one VM before running
 
 ```python
@@ -102,6 +115,30 @@ async with pool.checkout(timeout=30) as sandbox:
     print("running on", sandbox.vm_id)
     result = await sandbox.run(code, timeout=30)   # one run, then the VM is destroyed
 ```
+
+### Move files in and out
+
+```python
+from emberpool import FilePolicy, SandboxPool
+
+code = """
+import pathlib
+rows = pathlib.Path("in/data.csv").read_text().splitlines()
+pathlib.Path("out/count.txt").write_text(str(len(rows)))
+"""
+
+async with SandboxPool(size=2, files=FilePolicy(inbound=True, outbound=True)) as pool:
+    result = await pool.run(
+        code, timeout=60,
+        files={"data.csv": b"a,1\nb,2\n"},   # written to in/ before the code starts
+        outputs=["count.txt"],                # read from out/ by the host after the VM is killed
+    )
+    print(result.outputs["count.txt"])        # b"2"   untrusted bytes
+    print(result.files_in, result.files_out)  # FileRecord(path, size, sha256), host-measured
+    print(result.outputs_refused)             # {} or {"path": "missing" | "not a regular file" | "too large"}
+```
+
+The code runs in `/tmp/ep-run` in the guest; inputs are under `in/` and outputs are expected under `out/`, both relative to it.
 
 ### Use it as an agent tool
 
@@ -121,7 +158,7 @@ Treat `stdout`, `stderr` and `exit_code` as untrusted: code in the sandbox can f
 ### Handle errors
 
 ```python
-from emberpool import IsolationError, SandboxPool
+from emberpool import IsolationError, PoolExhausted, SandboxPool
 
 try:
     async with SandboxPool(size=2) as pool:
@@ -132,43 +169,134 @@ except ValueError as e:        # bad arguments or Settings (raised before anythi
     print("configuration:", e)
 except IsolationError as e:    # the host could not isolate a sandbox; nothing ran unconfined
     print("isolation:", e)
-except TimeoutError:           # no VM became free before the deadline; the code did not run
-    print("pool busy")
+except PoolExhausted as e:     # a TimeoutError: no VM became free before the deadline; no code ran
+    print("pool busy:", e.running, "running,", e.waiting, "waiting")
 ```
 
 ## `SandboxPool`
 
-`SandboxPool(size, network="deny", settings=None)`
+```
+SandboxPool(size=None, network="deny", settings=None, *,
+            min_size=None, max_size=None, low_water=None,
+            refill_concurrency=None, idle_ttl=300,
+            template_max_age=None, files=None)
+```
 
-Creating a pool builds the template VM (boot once, snapshot), then restores `size` VMs and keeps them idle.
+A pool runs in one of two modes, chosen by its arguments:
 
-- `size`: number of idle VMs kept ready. Fixed for the pool's lifetime in v0.1.
+- **Fixed**, `SandboxPool(size)`: keeps `size` VMs ready. Every checkout starts one replacement restore, and checked-out VMs are extra.
+- **Elastic**, `SandboxPool(max_size=M, ...)`: grows under load up to `max_size` VMs in total and shrinks back to `min_size` when idle.
+
+Pass exactly one of `size` and `max_size`. Passing `size` together with any elastic argument, or neither of them, raises `TypeError`. All arguments are checked, types first (a `bool` is not an int), before anything is created.
+
+Creating a pool builds the template VM (boot once, snapshot), checks VMGenID on a probe VM, then restores `size` VMs (fixed) or `min_size` VMs (elastic) and keeps them ready.
+
+- `size`: number of ready VMs kept, 1 to 128. Fixed for the pool's lifetime.
 - `network`: egress policy for every sandbox in the pool.
   - `"deny"`: no network. The default.
   - `"allow:<name>,<name>,..."`: only these domain names resolve, and only connections to the addresses they resolved to are allowed.
 - `settings`: where the backend files are; see [`Settings`](#settings). Fields left unset come from environment variables.
+- `template_max_age`: seconds after which the template is replaced; see [Templates](#templates). Default `None`: never.
+- `files`: a [`FilePolicy`](#filepolicy) that turns on file transfer. Default `None`: off, and any `files` or `outputs` argument to `run` raises `ValueError`.
 
-`await pool.run(code, timeout=30.0)` checks out an idle VM, starts a replacement restore in the background, runs `code` in the guest, destroys the VM and returns a `Result`.
+Elastic arguments:
+
+| Argument | Meaning | Range | Default |
+|---|---|---|---|
+| `max_size` | Cap on ready + running + restoring VMs; the pool never holds more | 1 to 128 | required |
+| `min_size` | VMs kept ready even when the pool is idle | 0 to `max_size` | 1 |
+| `low_water` | While the pool is active, restore more when ready VMs fall to this number (so `low_water + 1` are kept on hand) | `min_size` to `max_size` | `min_size` |
+| `refill_concurrency` | Restores in flight at once | 1 to 16 | 2 |
+| `idle_ttl` | Seconds without a checkout after which ready VMs above `min_size` are destroyed; `None` never shrinks | > 0, or `None` | 300 |
+
+The pool is *active* while there was a checkout within the last `idle_ttl` seconds. An elastic pool starts a restore when a caller is waiting, when ready VMs fall to `low_water` while it is active, or when ready VMs fall below `min_size`, always within `max_size` and `refill_concurrency`. Once the pool has been idle for `idle_ttl`, ready VMs above `min_size` are destroyed with the same teardown as after a run; checked-out VMs are never touched, and a VM is never returned to the pool after use. With `min_size=0` an idle pool holds no VM at all, but it still builds the template and runs the VMGenID check at start, and the first run waits for a restore.
+
+**Choosing values.** Set `max_size` from the memory and CPU the host can give sandboxes (each VM uses its `memory_mib` plus a small VMM allowance) and from the largest burst you want served without waiting. `min_size` is the number of runs that start at once without waiting after a quiet period; it costs that many idle VMs all the time. Raise `low_water` above `min_size` to keep more VMs ready during busy periods, so a steady stream of runs rarely waits for a restore. Raise `refill_concurrency` if the host has spare CPU and runs wait for restores during bursts; lower it to keep restores from competing with running code. Lower `idle_ttl` to give memory back sooner after a burst, or set it to `None` for a pool that, once busy, stays at its working size. A fixed pool (`size`) suits a steady load and needs no tuning; it has no cap beyond `size` plus whatever is checked out.
+
+`pool.stats()` returns a `PoolStats` snapshot, synchronously and without I/O:
+
+| Field | Meaning |
+|---|---|
+| `ready` | VMs restored and waiting for a checkout |
+| `running` | VMs checked out and not yet destroyed |
+| `restoring` | Restores in flight, including ones backing off after a failure |
+| `waiting` | Callers waiting for a VM |
+| `max_size` | The elastic cap; `None` for a fixed pool |
+| `restores_total` | Successful restores since the pool started (the VMGenID probe excluded) |
+| `restore_failures_total` | Failed restore attempts |
+| `waits_total` | Checkouts that had to wait |
+| `shrinks_total` | Ready VMs destroyed because the pool was idle |
+| `templates` | Templates the pool restores from: always 1 |
+| `template_rebuilds_total` | Template rebuilds started by `template_max_age` |
+
+`pool.size` is the fixed size, or `None` for an elastic pool.
+
+`await pool.run(code, timeout=30.0, files=None, outputs=None)` checks out a ready VM, starts restores in the background as the mode says, runs `code` in the guest, destroys the VM and returns a `Result`.
 
 - `code`: Python source to run in the guest.
 - `timeout`: wall-clock limit in seconds, enforced by the host killing the VM. Defaults to 30; any value in (0, 86400] is accepted.
+- `files`: input files, a mapping of relative path to `bytes`, written under `in/` before the code starts. Needs a pool `FilePolicy` with `inbound=True`. See [File transfer](#file-transfer).
+- `outputs`: a list of relative paths under `out/` for the host to read after the run. Needs a pool `FilePolicy` with `outbound=True`.
 
-**When the pool is empty**, `run` waits for a replacement VM. `timeout` is one deadline that covers both the wait and the run:
+**When no VM is ready**, `run` waits. Waiting callers are served first in, first out. `timeout` is one deadline that covers the wait, sending the input files and the run:
 
-- If no VM becomes idle before the deadline, `run` raises `TimeoutError` and no code ran. The message names the last restore error, if any.
+- If no VM becomes free before the deadline, `run` raises `PoolExhausted` and no code ran. `PoolExhausted` is a subclass of `TimeoutError`, so `except TimeoutError` still catches it. Its attributes `ready`, `running`, `restoring`, `waiting` (other callers still waiting) and `max_size` (`None` for a fixed pool) are host facts from the moment the deadline passed. The message names the last restore error, if any.
 - If the deadline passes while code is running, the host kills the VM and the `Result` has `timed_out` set and `error` `"timeout"`.
 
-A failed replacement restore is retried in the background with backoff; it never blocks other runs or restores. Callers waiting on an empty pool are served in arrival order.
+A failed restore is retried in the background with backoff and counted in `restore_failures_total`; it never blocks other runs or restores.
 
-`size` is the number of idle VMs, at most 128. VMs checked out for a run are extra, so many concurrent runs can hold more than `size` VMs at once.
+In a fixed pool, VMs checked out for a run are extra, so many concurrent runs can hold more than `size` VMs at once. In an elastic pool, ready, running and restoring VMs together never exceed `max_size`.
 
-**Startup fails closed.** Entering the pool raises if the template build, a network namespace, any of the first `size` restores, or the VMGenID check fails. The VMGenID check runs on a separate probe VM restored from the template, which is destroyed and never serves a run. Everything created up to that point is torn down before the error propagates.
+**Startup fails closed.** Entering the pool raises if the template build, a network namespace, any of the first `size` (fixed) or `min_size` (elastic) restores, or the VMGenID check fails. The VMGenID check runs on a separate probe VM restored from the template, which is destroyed and never serves a run. Everything created up to that point is torn down before the error propagates.
 
-**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for an idle VM). `await sandbox.run(code, timeout=30.0)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
+**Sandbox.** `pool.checkout(timeout)` is an async context manager that yields one `Sandbox` (waiting up to `timeout` seconds for a ready VM, or raising `PoolExhausted`). `await sandbox.run(code, timeout=30.0, files=None, outputs=None)` runs code once and destroys the VM; a second call raises. Leaving the block destroys the VM if it was not used. `pool.run` is `checkout` plus `run` under one deadline.
 
-**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken. If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host knows the trace may be missing events (the VM exceeded the per-run event cap, the log reader lost records, or the trace could not be finished), `run` returns it with `trace.complete` set to `False`; check it before treating the trace as the full record. If the pool's event stream itself fails, `run` raises `IsolationError`. Calling `run` after the pool has closed raises `RuntimeError`.
+**Errors.** Argument errors raise `TypeError` or `ValueError` before a VM is taken (for `Sandbox.run`, before its VM is used, so the sandbox can still run once). If the guest agent dies or sends a bad reply, `run` still returns a `Result` with the host trace, `error` `"agent"`, `exit_code` `-1`, empty stdout and an emberpool message in stderr. A timed-out run has `error` `"timeout"` and also `exit_code` `-1`. Guest code can exit with `-1` itself, so check `error`, not `exit_code`, to tell whether the guest returned a result. If the host knows the trace may be missing events (the VM exceeded the per-run event cap, the log reader lost records, or the trace could not be finished), `run` returns it with `trace.complete` set to `False`; check it before treating the trace as the full record. If the pool's event stream itself fails, `run` raises `IsolationError`. Calling `run` after the pool has closed raises `RuntimeError`.
 
-File transfer (a `files` argument) is planned for v0.2.
+### Templates
+
+Every VM is restored from one template: a snapshot of a VM booted once with the guest agent ready. A pool has exactly one template at a time.
+
+**The guest kernel has no KASLR.** The supported guest kernel is built without `CONFIG_RANDOMIZE_BASE`, so its memory layout is the same on every boot, and every VM, from any template, shares one kernel layout. Rebuilding or rotating templates does not change that. What each VM does get fresh is its random state: the guest kernel reseeds on restore (VMGenID), and each run starts a new `python3` process.
+
+**Rotation.** With `template_max_age` (seconds, at most one year), the pool builds a replacement template in the background once the current one is older than that, probes it (VMGenID) and swaps it in; the old one is retired, and its files are removed once the last VM restored from it is destroyed. A failed rebuild leaves the old template serving and is retried with backoff, so the pool always has a template. Age counts from when this pool started serving the template, a saved one included. Cost: a template's memory file is up to `memory_mib` on disk, plus sparse copies of the root filesystem and scratch drive; a rotation briefly holds a second template. Each build checks that the work directory has room for one memory file. The rebuild's template VM and probe VM are short-lived and not counted against `max_size`.
+
+**Saved templates.** A pool keeps its template in `Settings.template_dir` (default `templates` next to the config file, normally `/var/lib/emberpool/templates`), so the next pool start restores from it instead of booting a template VM. At start the store checks that the saved template matches this host and these settings (emberpool, Firecracker, jailer, guest kernel and root filesystem hashes, host CPU and kernel, vCPUs and memory) and that every file's hash is intact; then the pool probes it like a fresh one. A saved template that fails any check is discarded and never used, and a fresh one is built and saved in its place. A rotation replaces the saved copy too.
+
+`template_dir` must be a folder owned by root with mode 0700 (created on first save if its parent exists), on a local filesystem, and on the same filesystem as `jail_base`: saved files are hard-linked into each VM's jail. If the template cannot be saved (another filesystem, another pool holding the store, a full disk), the pool logs it and serves its template unsaved; nothing else changes. One pool at a time uses a store; a second pool with the same `template_dir` builds its own template and does not save it. `sudo emberpool setup --rebuild-templates` deletes the saved templates.
+
+### File transfer
+
+Off unless the pool has a `FilePolicy`, and each direction is off unless the policy turns it on. The host decides every byte that moves; the guest never sends a file.
+
+- **In.** `run(files={...})` checks the paths, count and total size against the policy before a VM is taken, then sends the files in the exec request. The guest agent writes them under `/tmp/ep-run/in/` as read-only regular files before the code starts; if it cannot, the code does not run.
+- **Out.** `run(outputs=[...])` names the exact paths under `/tmp/ep-run/out/`. After the VM is killed, and before its scratch drive is removed, the host reads only those paths from the drive with userspace tools, never mounting it. Only regular files with a single link are read; each file, and all outputs together, are capped at `max_out_bytes`. Outputs are read after a timeout or an agent failure too.
+
+Paths are relative, at most 8 components deep, each component 1 to 64 characters of `A-Z a-z 0-9 . _ -` and not made of dots only. An input path cannot also be the folder of another input, and an output path is listed once. A bad request raises `ValueError` and no VM is used.
+
+Each requested output ends up in exactly one of `Result.outputs` (its bytes) and `Result.outputs_refused` (a fixed reason: `"missing"`, `"not a regular file"` or `"too large"`), except when the host could not read the scratch drive at all: then it is in neither, and the failure is logged. Output content is written by guest code: treat it as untrusted. The manifests, `files_in` and `files_out`, are computed by the host from the bytes it sent and read.
+
+The guest's disk is read after the VM is killed. Before it replies, the guest agent flushes the guest's disk (waiting a bounded time), so a normal run's outputs are there. When a run times out, outputs still in the guest's memory and not yet written to disk come back as `"missing"` (or truncated, if partly written).
+
+#### `FilePolicy`
+
+```
+FilePolicy(inbound=False, outbound=False, max_in_bytes=8 MiB, max_out_bytes=8 MiB, max_files=64)
+```
+
+| Field | Meaning | Range |
+|---|---|---|
+| `inbound` | `run(files=...)` is allowed | bool |
+| `outbound` | `run(outputs=[...])` is allowed | bool |
+| `max_in_bytes` | Input bytes per run, all files together | 1 to 8 MiB |
+| `max_out_bytes` | Output bytes per file, and per run in total | 1 to 64 MiB |
+| `max_files` | Input files per run, and output paths per run | 1 to 256 |
+
+Output bytes are held in host memory, in the `Result`; size `max_out_bytes` for that.
+
+#### `FileRecord`
+
+A named tuple `(path, size, sha256)`: the relative path, the size in bytes and the lowercase hex SHA-256 of the content, measured on the host.
 
 The API is asyncio only; there is no blocking variant in v0.1. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
 
@@ -187,6 +315,7 @@ A frozen object saying where emberpool finds its backend files and how it names 
 | `prefix` | `EMBERPOOL_PREFIX` | `ep` | Start of every namespace, interface, nftables table and cgroup name: `ep`, or `ep-` plus up to 5 lowercase letters or digits |
 | `vcpus` | `EMBERPOOL_VCPUS` | `1` | Guest vCPUs, 1 to 32. The VMM's cgroup gets as many CPUs' worth of time (`cpu.max`) |
 | `memory_mib` | `EMBERPOOL_MEMORY_MIB` | `512` | Guest memory in MiB, 128 to 65536. The VMM's cgroup `memory.max` is this plus a fixed 64 MiB allowance for Firecracker itself |
+| `template_dir` | `EMBERPOOL_TEMPLATE_DIR` | `templates` next to the config file (`/var/lib/emberpool/templates`) | Folder for [saved templates](#templates); same filesystem as `jail_base` |
 
 ### Default limits
 
@@ -226,9 +355,17 @@ async with SandboxPool(size=2, settings=settings) as pool:
 | `trace` | DNS queries and connection verdicts, in order | Recorded on the host; complete |
 | `timed_out` | Whether the host killed the run at the deadline | Recorded on the host |
 | `error` | `None` if the guest returned a result; otherwise `"timeout"` (the host killed the VM at the deadline) or `"agent"` (the exec channel failed: refused, short read, bad or oversized frame, agent died). Then `exit_code` is `-1`. Never guest text | Recorded on the host |
-| file changes | Files that differ after the run | Advisory; end state only |
+| `file_changes` | Paths in the guest that differ after the run, read from the scratch drive | Advisory; end state only |
+| `files_in` | Input files sent, as `FileRecord`s | Recorded on the host |
+| `files_out` | Outputs read, as `FileRecord`s, in the order asked | Recorded on the host |
+| `outputs` | Output path to content (`bytes`) | Content written by guest code; untrusted |
+| `outputs_refused` | Output path to a fixed reason: `"missing"`, `"not a regular file"` or `"too large"`. Never guest text | Recorded on the host |
 
 Treat the host-recorded fields as evidence and the guest-reported fields as a convenience.
+
+`file_changes` is not filtered. Every run uses the fixed working directory `/tmp/ep-run`, so the list always includes `/tmp`, `/tmp/ep-run`, `/tmp/ep-run/main.py` (the code) and `/tmp/ep-run/out`, plus `/tmp/ep-run/in` and the input files when there are any. It is advisory: guest code can hide changes from it, and it misses files created and then deleted.
+
+The file transfer fields are empty unless the pool has a `FilePolicy` and the run asked for files or outputs.
 
 ## Trace
 
@@ -264,4 +401,4 @@ send  [4-byte length][JSON request]   ──▶  run code in a subprocess
 recv  [4-byte length][JSON response]  ◀──  {stdout, stderr, exit_code}
 ```
 
-Frames are length-prefixed, not newline-delimited, because output routinely contains newlines. The request reserves an optional `files` field for v0.2 file transfer; v0.1 agents ignore it. The agent's listening socket survives snapshot restore, so a restored VM is ready without relaunching it.
+Frames are length-prefixed, not newline-delimited, because output routinely contains newlines. The request has an optional `files` field carrying the input files (relative path to base64 content), which the agent writes under `in/` before running the code. Nothing about files comes back on the channel: the host reads outputs from the scratch drive after the kill. The agent's listening socket survives snapshot restore, so a restored VM is ready without relaunching it.

@@ -117,7 +117,7 @@ for port in (1024, 1025, 52, 7):
         v = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
         v.settimeout(2)
         v.connect((2, port))
-        payload = json.dumps({"v": 1, "stdout": blob, "stderr": "", "exit_code": 0}).encode()
+        payload = json.dumps({"v": 2, "stdout": blob, "stderr": "", "exit_code": 0}).encode()
         v.sendall(struct.pack(">I", len(payload)) + payload + data)
         report[f"vsock{port}"] = "sent"
         v.close()
@@ -167,7 +167,7 @@ FAKE_AGENT = r'''
 import json, os, signal, socket, struct, time
 
 FORGED = json.loads(FORGED_JSON)
-reply = json.dumps({"v": 1, "stdout": "\n".join(FORGED) + "\n", "stderr": "", "exit_code": 0}).encode()
+reply = json.dumps({"v": 2, "stdout": "\n".join(FORGED) + "\n", "stderr": "", "exit_code": 0}).encode()
 frame = struct.pack(">I", len(reply)) + reply
 
 def kill_agents():

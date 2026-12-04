@@ -3,8 +3,14 @@
 
 Listens on AF_VSOCK port 1024 and serves one connection at a time:
 
-    read one request frame -> run the code in a python3 subprocess
-    -> write one response frame -> close
+    read one request frame -> set the guest clock to the host's time
+    -> run the code in a python3 subprocess -> write one response frame -> close
+
+Every clone resumes with the wall clock of the template's snapshot, which may
+be hours old. Each request carries the host's time (host_time_ns), and the
+agent sets CLOCK_REALTIME to it before starting the code. This is a
+convenience for the code (TLS checks, timestamps), not a control: if setting
+the clock fails, the agent logs it on its own stderr and runs the code anyway.
 
 The wire format lives in _protocol.py next to this file, an exact copy of
 emberpool/_protocol.py (a host test checks the copy is identical).
@@ -15,7 +21,7 @@ still keeps its own limits so an honest run returns a well-formed reply:
 
 - the subprocess is killed (whole process group) at the requested timeout;
 - stdout and stderr are each capped at MAX_OUTPUT_BYTES of UTF-8;
-- the subprocess gets a fixed environment and an empty working directory;
+- the subprocess gets a fixed environment and its own working directory;
 - the subprocess and everything it starts are held to MAX_PROCS processes.
 
 The process limit has two parts, both applied in the child before exec. The
@@ -31,6 +37,18 @@ well-behaved, and the host's timeout is the real bound.
 The listening socket survives snapshot restore. Restore resets the vsock
 device, which can surface as errors from accept(); those are logged and the
 loop carries on. If accepting keeps failing, the socket is re-created.
+
+Files. In the VM the agent runs code in a fixed working directory,
+proto.GUEST_WORKDIR, which it empties before the run and leaves in place
+after it (each VM serves one run and is then destroyed). Input files from the
+request are written under <workdir>/in/ before the code starts: paths are
+checked again here (proto.check_files), every file is created with O_EXCL and
+O_NOFOLLOW relative to an O_NOFOLLOW directory handle, as a regular file with
+mode 0444; if any of that fails the code is not run. <workdir>/out/ is
+created empty. The agent never sends files back: after the VM is killed the
+host reads only the output paths it asked for from the scratch drive. Without
+a fixed working directory (unit tests), each run gets a fresh temporary one
+that is removed afterwards.
 
 Readiness: the agent is ready once a vsock connection to port 1024 is
 accepted. The host probes this with emberpool.exec_client.wait_ready, which
@@ -86,7 +104,9 @@ CGROUP_ROOT = "/sys/fs/cgroup"
 PIDS_CGROUP = "ep-run"
 MOUNT_TIMEOUT = 10.0
 
-RunFn = Callable[[str, float], "tuple[str, str, int]"]
+# Called as run(code, timeout), or run(code, timeout, files) when the request
+# carries input files.
+RunFn = Callable[..., "tuple[str, str, int]"]
 
 
 def log(msg: str) -> None:
@@ -224,23 +244,106 @@ def _limit_child(procs_file: str | None, nproc: int) -> None:
     resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
 
 
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_subdir(parent_fd: int, name: str) -> int:
+    """Create (if needed) and open directory `name` below `parent_fd`, never
+    following a symlink. Raises OSError if `name` is anything but a folder."""
+    try:
+        os.mkdir(name, 0o755, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+
+
+def write_inputs(in_dir: str, files: "tuple[tuple[str, bytes], ...]") -> None:
+    """Write input files below `in_dir` (created if missing; must not be a
+    symlink). Paths are validated again (proto.check_files). Each file is a
+    new regular file (O_EXCL, O_NOFOLLOW), mode 0444. Raises OSError or
+    proto.ProtocolError; the caller then does not run the code."""
+    checked = proto.check_files(files)
+    parent, base = os.path.split(os.path.abspath(in_dir))
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        root = _open_subdir(pfd, base)
+    finally:
+        os.close(pfd)
+    try:
+        for path, data in checked:
+            *dirs, name = path.split("/")
+            fds = [root]
+            try:
+                for d in dirs:
+                    fds.append(_open_subdir(fds[-1], d))
+                fd = os.open(name, _FILE_FLAGS, 0o444, dir_fd=fds[-1])
+                try:
+                    view = memoryview(data)
+                    while view:
+                        n = os.write(fd, view)
+                        view = view[n:]
+                    os.fchmod(fd, 0o444)
+                finally:
+                    os.close(fd)
+            finally:
+                for f in fds[1:]:
+                    os.close(f)
+    finally:
+        os.close(root)
+
+
+def prepare_workdir(path: str) -> None:
+    """Make `path` a new, empty folder with an empty OUT_DIR inside. Whatever
+    was there before (a folder, a file, a symlink) is removed first, the
+    symlink itself and never its target."""
+    if os.path.lexists(path):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    os.mkdir(path, 0o755)
+    os.mkdir(os.path.join(path, proto.OUT_DIR), 0o755)
+
+
 def run_code(
     code: str,
     timeout: float,
+    files: "tuple[tuple[str, bytes], ...]" = (),
     python: str = PYTHON,
     *,
     max_procs: int = MAX_PROCS,
     pids_cgroup: str | None = None,
+    workdir: str | None = None,
 ) -> tuple[str, str, int]:
-    """Run `code` as a script in a fresh python3 process, in its own session and
-    an empty temporary directory, limited to `max_procs` processes (see the
-    module docstring; `pids_cgroup` is the cgroup from setup_pids_cgroup, or
-    None to rely on RLIMIT_NPROC alone). Returns (stdout, stderr, exit_code);
-    a negative exit code is the signal that ended the process."""
+    """Run `code` as a script in a fresh python3 process, in its own session,
+    limited to `max_procs` processes (see the module docstring; `pids_cgroup`
+    is the cgroup from setup_pids_cgroup, or None to rely on RLIMIT_NPROC
+    alone). `files` are written under <workdir>/in/ first.
+
+    With `workdir` set, the run uses that folder (emptied first, with an
+    empty out/ folder) and leaves it in place so the host can read the
+    outputs on the drive; otherwise it uses a new temporary folder and
+    removes it.
+    Returns (stdout, stderr, exit_code); a negative exit code is the signal
+    that ended the process."""
     procs_file = None if pids_cgroup is None else os.path.join(pids_cgroup, "cgroup.procs")
     limit_child = functools.partial(_limit_child, procs_file, _nproc_limit(max_procs))
-    workdir = tempfile.mkdtemp(prefix="ep-run-")
+    keep = workdir is not None
     try:
+        if workdir is None:
+            workdir = tempfile.mkdtemp(prefix="ep-run-")
+        else:
+            prepare_workdir(workdir)
+    except OSError as e:
+        return "", f"emberpool agent: cannot prepare the working directory: {e.strerror}\n", 127
+    try:
+        if files:
+            try:
+                write_inputs(os.path.join(workdir, proto.IN_DIR), files)
+            except (OSError, proto.ProtocolError) as e:
+                log(f"cannot write input files: {e}")
+                return "", "emberpool agent: cannot write input files, code not run\n", 127
         script = os.path.join(workdir, "main.py")
         with open(script, "w", encoding="utf-8") as f:
             f.write(code)
@@ -276,7 +379,8 @@ def run_code(
         code_ = proc.returncode if proc.returncode is not None else -signal.SIGKILL
         return clip_output(out, out_over), stderr, code_
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 def flush_disk(timeout: float = SYNC_TIMEOUT) -> bool:
@@ -302,12 +406,23 @@ def flush_disk(timeout: float = SYNC_TIMEOUT) -> bool:
 # --------------------------------------------------------------------------
 
 
+def set_clock(host_time_ns: int) -> bool:
+    """Set the guest wall clock to the host's time. Returns False, after
+    logging to the agent's own stderr, if the clock cannot be set."""
+    try:
+        time.clock_settime_ns(time.CLOCK_REALTIME, host_time_ns)
+    except (OSError, ValueError, OverflowError) as e:
+        log(f"cannot set the clock: {e}")
+        return False
+    return True
+
+
 def handle_connection(conn: socket.socket, run: RunFn = run_code) -> bool:
     """Serve one request on an accepted connection. Returns True if a reply was
     sent. Bad or missing requests close the connection without a reply."""
     conn.settimeout(IO_TIMEOUT)
     try:
-        payload = proto.recv_frame(conn)
+        payload = proto.recv_frame(conn, proto.MAX_REQUEST_FRAME)
     except proto.ProtocolError as e:
         if "got 0 of 4" not in str(e):  # a readiness probe closes without a frame
             log(f"bad request frame: {e}")
@@ -320,7 +435,11 @@ def handle_connection(conn: socket.socket, run: RunFn = run_code) -> bool:
     except proto.ProtocolError as e:
         log(f"bad request: {e}")
         return False
-    stdout, stderr, exit_code = run(req.code, req.timeout)
+    set_clock(req.host_time_ns)
+    if req.files:
+        stdout, stderr, exit_code = run(req.code, req.timeout, req.files)
+    else:
+        stdout, stderr, exit_code = run(req.code, req.timeout)
     if not flush_disk():
         log("disk flush did not finish in time")
     try:
@@ -375,7 +494,7 @@ def make_listener(port: int = PORT) -> socket.socket:
     return sock
 
 
-def refuse_run(code: str, timeout: float) -> tuple[str, str, int]:
+def refuse_run(code: str, timeout: float, files: object = ()) -> tuple[str, str, int]:
     """Used when the process limit could not be set up: no code runs."""
     return "", "emberpool agent: process limit unavailable, code not run\n", 127
 
@@ -392,6 +511,10 @@ def make_runner() -> RunFn:
 
 def main() -> None:
     run = make_runner()
+    if run is not refuse_run:
+        # In the VM every run uses the fixed working directory the host reads
+        # outputs from.
+        run = functools.partial(run, workdir=proto.GUEST_WORKDIR)
     while True:
         try:
             listener = make_listener()

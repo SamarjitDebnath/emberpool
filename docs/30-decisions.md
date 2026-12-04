@@ -81,6 +81,7 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Rejected:** Allowing PyPI by default: convenient, but opens a path to an arbitrary-upload host without the caller asking.
 
 ## Fixed pool size in v0.1
+**Superseded** in 0.2.0 by "Elastic pool" below; `size=N` keeps this behaviour.
 **Date:** 2026-11-27
 **Decision:** A pool keeps a fixed number of idle VMs, set by `size`.
 **Why:** Predictable memory use and simpler code. Growing to a ceiling can be added later without changing the API.
@@ -93,6 +94,7 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Rejected:** A sync API first, or both from the start.
 
 ## File transfer deferred to v0.2
+**Superseded** in 0.2.0 by "File transfer, host-initiated and off by default" below.
 **Date:** 2026-11-27
 **Decision:** v0.1 runs code only. The request frame reserves an optional `files` field so v0.2 can add file transfer without a protocol change.
 **Why:** Protects the v0.1 schedule while keeping the guest protocol stable.
@@ -151,3 +153,45 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Decision:** `Trace` gains `complete: bool` (added within schema version 1). When the host knows events may be missing, `run` returns the trace with `complete=False` instead of raising. Before collecting a trace, the pool calls `NetPolicy.drain`, which stops the resolver answering that VM and waits, bounded, for queries already in flight. `Template` gains an optional `scratch_path` so the engine no longer derives it from `state_path`.
 **Why:** Raising threw away the guest's result and the events that were recorded. A marked trace keeps both and still never passes a partial record off as complete. Draining closes the window where a late DNS answer was emitted after the trace was taken.
 **Rejected:** Raising on any incomplete trace (the previous behaviour); silently returning a partial trace.
+
+## Elastic pool
+**Date:** 2026-12-04
+**Decision:** Besides `size=N` (unchanged), a pool can be elastic: `max_size` caps ready, running and restoring VMs; `min_size` VMs stay ready when idle; restoring starts when ready VMs fall to `low_water`, at most `refill_concurrency` at a time; after `idle_ttl` seconds without a checkout, ready VMs above `min_size` are destroyed. A wait that runs out raises `PoolExhausted`, a subclass of `TimeoutError` carrying host-side counts. `pool.stats()` reports the counts. Waiting callers are served first in, first out.
+**Why:** Bursts no longer wait on one replacement restore per run, and an idle pool gives its memory back. Subclassing `TimeoutError` keeps existing handlers working.
+**Rejected:** Keeping the fixed size until v0.2 (the user chose to ship it now); a hard cap in fixed mode, which would change existing behaviour.
+
+## Guest clock set from the host on every run
+**Date:** 2026-12-04
+**Decision:** Protocol version 2. Each request carries `host_time_ns`, the host's wall clock when it is sent; the agent sets the guest's `CLOCK_REALTIME` from it before starting the code. If setting the clock fails, the code still runs. Version 1 frames are rejected.
+**Why:** A restored clone resumed with the wall clock from snapshot time: measured in the dev VM, a clone restored 60 s after the snapshot was 60 s behind, so a long-running pool would give code a stale clock and break TLS checks. The guest clock is a convenience for the code, not a control: trace times are recorded on the host.
+**Rejected:** NTP in the guest (network and time to converge); failing the run when the clock cannot be set (the clock is not an isolation step).
+
+## No signal handlers in the library
+**Date:** 2026-12-04
+**Decision:** emberpool installs no signal handlers. Leaving the pool's `async with`, including through cancellation, tears everything down; after a crash or SIGKILL, the next start with the same prefix recovers from the ledger. The setup docs show how an application turns SIGTERM into a clean shutdown.
+**Why:** Signal handling belongs to the application; a library that installs handlers fights the application's own.
+**Rejected:** Handlers for SIGTERM and SIGINT inside `SandboxPool`.
+
+## No secret scan of the template
+**Date:** 2026-12-04
+**Decision:** The template is not scanned for secret patterns.
+**Why:** The template is built from the public guest image with no caller input, and nothing from the host is passed into the guest (rule 11, tested by the adversarial host-environment test). A pattern scan would add false confidence, not protection.
+**Rejected:** Scanning the rootfs and the snapshot memory for key patterns at build time.
+
+## One template per pool, rotated by age; no KASLR in the guest kernel
+**Date:** 2026-12-04
+**Decision:** A pool serves from one template. `template_max_age` rebuilds it in the background after the given age: the replacement is built, passes the VMGenID probe, and is swapped in; the old one is removed when its last VM is gone. A failed rebuild keeps the old template serving.
+**Why:** Several templates from separate boots were built to vary the guest kernel's layout, but the supported guest kernel is built without KASLR (`CONFIG_RANDOMIZE_BASE` is not set): every VM on every host shares one kernel layout, so separate boots only varied the warm agent's own userspace layout. Rotation still bounds how long one snapshot, saved or not, serves.
+**Rejected:** Several templates per pool (no benefit with this kernel; revisit with a KASLR-enabled kernel); switching to a custom kernel in 0.2.0.
+
+## Saved templates
+**Date:** 2026-12-04
+**Decision:** A pool keeps its template on disk in `template_dir` and starts from it next time. Each saved template has a strict manifest: emberpool, protocol, Firecracker, jailer, kernel and rootfs hashes, host CPU and kernel, guest shape, and every file's sha256. It is used only if every field matches this host and settings and every hash matches; otherwise it is deleted and rebuilt, with one log line naming what changed. The store is root-owned, never followed through a symlink, written atomically, and used by one pool at a time. `emberpool setup --rebuild-templates` clears it.
+**Why:** Faster pool starts, without ever restoring a snapshot that no longer matches the host.
+**Rejected:** Trusting a saved template by age or name alone; restoring across Firecracker versions.
+
+## File transfer, host-initiated and off by default
+**Date:** 2026-12-04
+**Decision:** A pool accepts files only with `files=FilePolicy(...)`, which switches each direction on separately and sets size and count limits; without it, any `files` or `outputs` argument fails before a VM is used. Inputs are sent by the host in the request frame, checked on both sides, and written read-only under the run's `in/`. Outputs are pulled by the host, only the paths the caller names under `out/`, read from the scratch drive with debugfs after the VM is killed: regular files with one link, within the limits, never mounted. The guest never sends files. The host records size and sha256 of every file both ways in `Result`; nothing about files enters the network trace.
+**Why:** The user's requirement: transfers are secured and need the host's permission. Pulling outputs from the disk after the kill means guest code cannot push data or choose what leaves.
+**Rejected:** File transfer on by default; outputs sent by the guest agent; mounting the scratch drive to read outputs.

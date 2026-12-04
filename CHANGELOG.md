@@ -6,6 +6,26 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
+## 0.2.0 (2026-12-04)
+
+New features, all opt-in: existing code using `SandboxPool(size=N)` keeps working. The guest image must be rebuilt (`sudo emberpool setup` does it), because the host and guest protocol is now version 2.
+
+### Added
+
+- **File transfer, secured and off by default.** `SandboxPool(..., files=FilePolicy(...))` switches each direction on separately, with size and count limits. `run(code, files={...})` sends inputs, written read-only under the run's `in/`; `run(code, outputs=[...])` has the host read the named files from the run's `out/` on the VM's disk after it is killed, never mounted, regular files only. The guest never sends files. `Result.files_in` and `files_out` record size and sha256 on the host; `Result.outputs` and `outputs_refused` hold the bytes and fixed refusal reasons.
+- **Elastic pool.** `max_size`, `min_size`, `low_water`, `refill_concurrency` and `idle_ttl`: the pool grows under load and shrinks when idle. `PoolExhausted` (a `TimeoutError`) when no VM frees up in time, and `pool.stats()`. Waiting callers are served first in, first out, in both modes.
+- **Saved templates.** The template is kept in `template_dir` and reused on the next start only if every manifest field and file hash matches this host; otherwise it is rebuilt. `emberpool setup --rebuild-templates` clears the store. `template_max_age` rebuilds the template in the background after the given age.
+- **Memory per idle VM** in the benchmark harness (PSS, and host memory used with a noise estimate).
+
+### Changed
+
+- **Guest clock.** The guest's wall clock is set from the host on every run (protocol version 2). Before, a restored sandbox kept the clock from snapshot time.
+- `Result.file_changes` now also lists the run's work folder (`/tmp/ep-run`, `main.py`, `out/`, and `in/` with any inputs).
+
+### Documentation
+
+- The threat model states that the supported guest kernel has no KASLR. Clean shutdown and SIGTERM handling in the setup guide.
+
 ## 0.1.2 (2026-12-04)
 
 WSL2 support, untested on a real Windows machine so far. No API changes.

@@ -15,7 +15,9 @@ namespace (no network_overrides); the namespace provides `tap0` with TAP_MAC.
 
 Teardown: kill() stops the process and removes its sockets; list_changes()
 reads the scratch drive with debugfs as the jail uid, never mounting it
-(rule 6); cleanup() removes the jail directory, including the scratch drive.
+(rule 6); read_outputs() reads only the output files the host asked for, the
+same way, into memory; cleanup() removes the jail directory, including the
+scratch drive.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from emberpool._files import check_outputs
 from emberpool._jailer import (
     IN_JAIL_KERNEL,
     IN_JAIL_MEM,
@@ -58,10 +61,12 @@ from emberpool._names import (
     validate_netns,
     validate_vm_id,
 )
+from emberpool._protocol import GUEST_WORKDIR, OUT_DIR
 from emberpool._types import (
     TAP_NAME,
     VSOCK_PORT,
     EmberpoolError,
+    FilePolicy,
     IsolationError,
     Template,
     VMHandle,
@@ -78,6 +83,8 @@ __all__ = [
     "LsEntry",
     "parse_ls_sections",
     "diff_listings",
+    "InodeStat",
+    "parse_stat",
 ]
 
 log = logging.getLogger("emberpool.firecracker")
@@ -393,6 +400,51 @@ def diff_listings(
     return tuple(changed[:limit])
 
 
+@dataclass(frozen=True, slots=True)
+class InodeStat:
+    """The fields read_outputs needs from `debugfs stat <ino>`."""
+
+    ino: int
+    kind: str
+    links: int
+    size: int
+
+
+_STAT_HEAD_RE = re.compile(r"Inode: ([0-9]{1,10}) +Type: ([a-zA-Z ]{1,32}?) +Mode: +[0-7]{1,7} +Flags: .*")
+_STAT_SIZE_RE = re.compile(r"User: +[0-9]{1,10} +Group: +[0-9]{1,10} +(?:Project: +[0-9]{1,10} +)?Size: ([0-9]{1,20})")
+_STAT_LINKS_RE = re.compile(r"Links: ([0-9]{1,10}) +Blockcount: .*")
+_STAT_HEAD_LINES = 8
+
+
+def parse_stat(output: str, ino: int) -> InodeStat | None:
+    """Parse `debugfs -R "stat <ino>"` output. Only the fixed lines debugfs
+    prints before anything guest-controlled (extended attributes, symlink
+    targets) are looked at: the first line must name `ino`, and the size and
+    link lines must come within the first few lines. None if anything does
+    not match."""
+    lines = output.split("\n")[:_STAT_HEAD_LINES]
+    head = _STAT_HEAD_RE.fullmatch(lines[0].rstrip()) if lines else None
+    if head is None or int(head.group(1)) != ino:
+        return None
+    size = links = None
+    for line in lines[1:]:
+        line = line.rstrip()
+        if size is None and (m := _STAT_SIZE_RE.fullmatch(line)) is not None:
+            size = int(m.group(1))
+        elif links is None and (m := _STAT_LINKS_RE.fullmatch(line)) is not None:
+            links = int(m.group(1))
+    if size is None or links is None:
+        return None
+    return InodeStat(ino, head.group(2).strip(), links, size)
+
+
+def _lookup(entries: Sequence[LsEntry], name: str) -> LsEntry | None:
+    """The one entry called `name`, or None if there is none or more than one
+    (a hostile filesystem can hold duplicate names)."""
+    found = [e for e in entries if e.name == name]
+    return found[0] if len(found) == 1 else None
+
+
 # --------------------------------------------------------------------------
 # Engine
 # --------------------------------------------------------------------------
@@ -631,6 +683,88 @@ class FirecrackerEngine:
             await self._replay_journal(state.layout.scratch)
             current = await self._scan(state.layout.scratch)
         return diff_listings(base, current, cfg.max_changes)
+
+    async def read_outputs(
+        self, vm: VMHandle, paths: Sequence[str], limits: FilePolicy
+    ) -> tuple[Mapping[str, bytes], Mapping[str, str]]:
+        """Read the requested output files from the killed VM's scratch drive.
+
+        The drive is guest-written, so it is hostile input: it is never
+        mounted (rule 6), debugfs runs as the jail uid, and only the folders
+        on the way to each requested path are listed, by inode, and only the
+        requested files are read, to stdout, into memory. Each path is
+        resolved below <upper>/GUEST_WORKDIR/OUT_DIR one component at a time:
+        every folder on the way must be a real folder, the file a regular
+        file with one link, and its size within the per-file and remaining
+        total budget (limits.max_out_bytes), checked before it is read.
+        Anything else is refused with a fixed reason. Bounded by
+        changes_timeout in all; paths not reached in time are "missing".
+        """
+        if not isinstance(limits, FilePolicy):
+            raise TypeError("limits must be a FilePolicy")
+        wanted = check_outputs(paths, limits)
+        state = self._vms.get(validate_vm_id(vm.vm_id))
+        if state is None:
+            raise EmberpoolError(f"unknown VM: {vm.vm_id}")
+        if not state.killed:
+            raise EmberpoolError(f"read_outputs before kill: {vm.vm_id}")
+        outputs: dict[str, bytes] = {}
+        refused: dict[str, str] = {}
+        if not wanted:
+            return outputs, refused
+        cfg = self.config
+        image = state.layout.scratch
+        listings: dict[int, list[LsEntry]] = {}
+
+        async def ls(ino: int) -> list[LsEntry]:
+            if ino not in listings:
+                listings[ino] = (await self._debugfs_ls(image, [ino])).get(ino, [])
+            return listings[ino]
+
+        async def find_dir(start: int, parts: Sequence[str]) -> int | None:
+            ino = start
+            for part in parts:
+                entry = _lookup(await ls(ino), part)
+                if entry is None or not entry.is_dir:
+                    return None
+                ino = entry.ino
+            return ino
+
+        total = 0
+        try:
+            async with asyncio.timeout(cfg.changes_timeout):
+                await self._replay_journal(image)
+                base = (cfg.scratch_upper_dir, *GUEST_WORKDIR.strip("/").split("/"), OUT_DIR)
+                out_ino = await find_dir(2, base)
+                for path in wanted:
+                    *dirs, name = path.split("/")
+                    parent = None if out_ino is None else await find_dir(out_ino, dirs)
+                    entry = None if parent is None else _lookup(await ls(parent), name)
+                    if entry is None:
+                        refused[path] = "missing"
+                        continue
+                    if not stat.S_ISREG(entry.mode):
+                        refused[path] = "not a regular file"
+                        continue
+                    st = await self._debugfs_stat(image, entry.ino)
+                    if st is None or st.kind != "regular" or st.links != 1:
+                        refused[path] = "not a regular file"
+                        continue
+                    if st.size > limits.max_out_bytes or total + st.size > limits.max_out_bytes:
+                        refused[path] = "too large"
+                        continue
+                    data = await self._debugfs_cat(image, entry.ino, st.size)
+                    if data is None:
+                        refused[path] = "missing"
+                        continue
+                    total += len(data)
+                    outputs[path] = data
+        except TimeoutError:
+            log.warning("reading outputs of %s timed out after %ss", vm.vm_id, cfg.changes_timeout)
+        for path in wanted:
+            if path not in outputs and path not in refused:
+                refused[path] = "missing"
+        return outputs, refused
 
     async def cleanup(self, vm: VMHandle) -> None:
         await self._discard(validate_vm_id(vm.vm_id))
@@ -904,6 +1038,27 @@ class FirecrackerEngine:
         if res.stdout_truncated:
             log.warning("debugfs output for %s truncated; change list is partial", image)
         return parse_ls_sections(res.stdout.decode("utf-8", "replace"), inos)
+
+
+    async def _debugfs_one(self, image: Path, request: str, ino: int, max_output: int) -> bytes | None:
+        if isinstance(ino, bool) or not isinstance(ino, int) or not 0 < ino < 2**32:
+            raise ValueError("inode number out of range")
+        argv = [*self._as_jail_user(), "debugfs", "-c", "-R", f"{request} <{ino}>", str(image)]
+        res = await run_command(
+            argv, timeout=self.config.changes_timeout, check=False, max_output=max_output
+        )
+        if res.returncode != 0 or res.stdout_truncated:
+            return None
+        return res.stdout
+
+    async def _debugfs_stat(self, image: Path, ino: int) -> InodeStat | None:
+        out = await self._debugfs_one(image, "stat", ino, 1 << 16)
+        return None if out is None else parse_stat(out.decode("utf-8", "replace"), ino)
+
+    async def _debugfs_cat(self, image: Path, ino: int, size: int) -> bytes | None:
+        """The file's content, or None unless exactly `size` bytes came out."""
+        out = await self._debugfs_one(image, "cat", ino, size + 1)
+        return out if out is not None and len(out) == size else None
 
 
 async def _probe_agent(vsock: Path) -> bool:

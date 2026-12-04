@@ -17,6 +17,7 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
 - **One sandbox per run.** A VM is destroyed after a single run, never reused, so nothing from one run reaches the next.
 - **Network audit trail.** Every DNS query and every connection verdict is recorded on the host and returned with the result.
 - **Default-deny egress.** Code has no network unless the caller allowlists domain names.
+- **Host-controlled file transfer.** Off by default. With a file policy, the caller can send input files with a run and name output files for the host to read back after the VM is killed.
 
 ## How it works
 
@@ -32,7 +33,7 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
 1. **Build once.** At pool startup, boot a template VM from the kernel and root filesystem, wait until the in-guest agent reports ready, then snapshot memory and device state.
 2. **Restore many.** Each sandbox gets a fresh jailer chroot, its own copy of the template's scratch drive on top of the shared read-only root filesystem, and a fresh network namespace, then loads the snapshot. Restored VMs wait idle in the pool.
 3. **Run.** The caller checks out an idle VM, a replacement restore starts in the background, and code goes to the guest over vsock. Results come back the same way.
-4. **Tear down.** The VM is killed, its network namespace deleted, and the trace returned to the caller.
+4. **Tear down.** The VM is killed, the host reads any requested output files from its scratch drive, its network namespace is deleted, and the trace returned to the caller.
 
 ## Trust model
 
@@ -46,6 +47,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 | Network trace is complete | nftables logging and DNS resolver, both on the host | No |
 | Wall-clock timeout | Host kills the VM process | No |
 | Filesystem change list | Host reads the VM's scratch drive after teardown, in userspace, never mounted | Partially; advisory only |
+| File transfer | Host-initiated and host-recorded: the host checks and sends the inputs, reads only the outputs it named from the scratch drive after the kill (userspace, never mounted, size-capped) and computes every manifest | No for what moved and its manifests; output content is written by guest code and untrusted |
 | stdout / stderr accuracy | Agent inside the guest | Yes; convenience only |
 
 ## Networking
@@ -58,9 +60,8 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Not in scope
 
-- Multi-host scheduling, clustering or persistence between runs. One host, one fixed-size pool.
+- Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
 - A blocking (sync) API. v0.1 is asyncio only.
-- File transfer into or out of the sandbox. Planned for v0.2.
 - Running without root. v0.1 must run as root on the host.
 - Long-lived or interactive sandboxes. A sandbox lives for one run.
 - Non-Linux hosts. Firecracker needs Linux with KVM. On a Mac, run inside a Linux VM with nested virtualization, for development only.
@@ -69,12 +70,13 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 
 ## Known limitations
 
-- **Shared snapshot state.** Every clone resumes from the same memory image. Only the guest agent is warm in it; each run's code starts in a fresh `python3` process, so per-process state such as Python's `random` seed is not shared between sandboxes. The guest kernel reseeds its random number generator on restore (VMGenID), so `os.urandom` and `secrets` differ too.
+- **Shared snapshot state.** Every clone resumes from the same memory image. Only the guest agent is warm in it; each run's code starts in a fresh `python3` process, so per-process state such as Python's `random` seed is not shared between sandboxes. The guest kernel reseeds its random number generator on restore (VMGenID), so `os.urandom` and `secrets` differ too. The guest wall clock would also resume at snapshot time, so the agent sets it from the host's clock before every run.
 - **VMGenID depends on the guest kernel build.** On aarch64 the reseed needs a kernel whose VMGenID driver supports device tree. The supported kernel is verified; a different kernel may silently lose the reseed. emberpool will refuse to start if the template VM does not have the driver bound.
+- **No KASLR in the guest kernel.** The supported guest kernel is built without KASLR, so every sandbox on every host has the same kernel layout. This makes a guest-kernel exploit easier to write and reuse; the boundary to the host is still KVM and the jailer. See the [threat model](decisions/0001-threat-model.md).
 - **Filesystem auditing is advisory.** The guest kernel owns the block device. The post-run file list shows end state only and misses files created and then deleted. The host never mounts the guest's disk; it reads it with userspace tools under size and entry limits.
 - **Architecture.** Developed on aarch64. aarch64 and x86_64 both pass the full test suite under nested virtualization (x86_64 on a GitHub-hosted runner); neither has run on bare metal.
 - **Performance numbers.** Development runs in a nested-virtualization VM, where timings are inflated 2 to 3x. Those timings are never published as benchmarks.
 
 ## Open questions
 
-- Growing the pool under load, and a privileged helper so the library need not run as root: both after v0.1.
+- A privileged helper so the library need not run as root.

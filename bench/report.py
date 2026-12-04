@@ -16,9 +16,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bench.stats import rate, summarize
+from bench.memory import host_figure
+from bench.stats import BELOW_NOISE, footprint, per_item, rate, summarize
 
-SCHEMA = "emberpool-bench/1"
+# Written by bench.run. /2 added idle memory per size ("memory"); /3 samples
+# MemAvailable several times per reading, applies the noise rule and compares
+# the after-runs reading with a baseline taken after shutdown; /4 makes the
+# noise max(jitter, drift) and records both. /1 and /2 files still load and
+# render (/1 with n/a for the memory columns). /3 and /4 files carry the raw
+# readings, so both are rendered with the current noise rule.
+SCHEMA = "emberpool-bench/4"
+READABLE_SCHEMAS = ("emberpool-bench/1", "emberpool-bench/2", "emberpool-bench/3", SCHEMA)
+LEGACY_HOST_NOTE = (
+    "This file predates emberpool-bench/3: host memory used per VM comes from single "
+    "MemAvailable readings with no noise estimate, against the before-pool baseline."
+)
 NESTED_LABEL = "Development VM, nested virtualization: not a benchmark"
 UNKNOWN_NOTE = "Virtualization could not be ruled out on this host, so it is treated as nested."
 FORCED_NOTE = "The full scenario was forced on a virtualized host."
@@ -35,8 +47,8 @@ def is_benchmark(results: dict[str, Any]) -> bool:
 
 def load(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
-        raise ValueError(f"{path}: not an emberpool bench results file ({SCHEMA})")
+    if not isinstance(data, dict) or data.get("schema") not in READABLE_SCHEMAS:
+        raise ValueError(f"{path}: not an emberpool bench results file ({', '.join(READABLE_SCHEMAS)})")
     return data
 
 
@@ -61,6 +73,64 @@ def _gib(n: int | None) -> str:
     return "n/a" if n is None else f"{n / 2**30:.1f} GiB"
 
 
+def _mib(n: float | None) -> str:
+    return "n/a" if n is None else f"{n / 2**20:.1f}"
+
+
+# The two idle measurements per size, in table order.
+IDLE_POINTS = (("idle_startup", "after startup"), ("idle_after_runs", "after the timed runs"))
+
+
+def _int_list(value: Any) -> list[int]:
+    """Byte counts from a results file; anything else is dropped."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, int) and not isinstance(v, bool)]
+
+
+def idle_memory(size: dict[str, Any], point: str) -> dict[str, Any]:
+    """PSS footprint (n, p50, max, sum) and the host memory used per VM, as
+    table cells, for one idle measurement of one size. Empty values for files
+    without memory.
+
+    From schema /3 the host figure is recomputed from the raw MemAvailable
+    readings with the current noise rule (memory.host_figure). A /2 file has one
+    reading each and no noise estimate: its figure is shown as it was, and
+    `legacy` is set so the report says so.
+    """
+    mem = size.get("memory")
+    mem = mem if isinstance(mem, dict) else {}
+    snap = mem.get(point)
+    snap = snap if isinstance(snap, dict) else {}
+    listed = snap.get("listed")
+    vms = listed if isinstance(listed, int) and not isinstance(listed, bool) else None
+    host_cell, noise_cell, legacy = "n/a", "n/a", False
+    if "mem_available_before_bytes" in mem:  # schema /2
+        before, after = mem.get("mem_available_before_bytes"), snap.get("mem_available_bytes")
+        legacy = True
+        host_cell = _mib(
+            per_item(
+                before if isinstance(before, int) else None,
+                after if isinstance(after, int) else None,
+                vms or 0,
+            )
+        )
+    else:
+        figure = host_figure(mem, point)
+        if figure is not None:
+            per_vm = figure["per_vm_bytes"]
+            host_cell = BELOW_NOISE if per_vm == BELOW_NOISE else _mib(per_vm)
+            # The source says which estimate set the noise, or that drift is unknown.
+            noise_cell = f"±{_mib(figure['noise_per_vm_bytes'])} ({figure['noise_source']})"
+    return {
+        "listed": vms,
+        "pss": footprint(_int_list(snap.get("pss_bytes"))) or {},
+        "host": host_cell,
+        "noise": noise_cell,
+        "legacy": legacy,
+    }
+
+
 def host_line(host: dict[str, Any]) -> str:
     ep = host.get("emberpool", {})
     commit = (ep.get("commit") or "unknown")[:12] + (" (dirty)" if ep.get("dirty") else "")
@@ -77,8 +147,9 @@ def host_line(host: dict[str, Any]) -> str:
 def table(results: dict[str, Any]) -> list[str]:
     rows = [
         "| Pool size | Pool startup (s) | Warm run p50 (ms) | p99 | min | max "
-        "| Restore p50 (ms) | p99 | Throughput (runs/s) | Failed runs |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Restore p50 (ms) | p99 | Throughput (runs/s) | Failed runs "
+        "| Idle memory per VM (PSS) p50 (MiB) | Host memory used per VM (MiB) |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for size in results.get("sizes", []):
         lat = summarize(size.get("latency_s", [])) or {}
@@ -86,13 +157,44 @@ def table(results: dict[str, Any]) -> list[str]:
         tp = size.get("throughput", {})
         runs_per_s = rate(tp.get("completed", 0), tp.get("elapsed_s", 0.0))
         failed = size.get("latency_failures", 0) + tp.get("failures", 0)
+        idle = idle_memory(size, "idle_startup")
         rows.append(
             f"| {size['size']} | {_s(size.get('pool_startup_s'))} "
             f"| {_ms(lat.get('p50'))} | {_ms(lat.get('p99'))} | {_ms(lat.get('min'))} "
             f"| {_ms(lat.get('max'))} | {_ms(res.get('p50'))} | {_ms(res.get('p99'))} "
-            f"| {'n/a' if runs_per_s is None else f'{runs_per_s:.1f}'} | {failed} |"
+            f"| {'n/a' if runs_per_s is None else f'{runs_per_s:.1f}'} | {failed} "
+            f"| {_mib(idle['pss'].get('p50'))} | {idle['host']} |"
         )
     return rows
+
+
+def memory_table(results: dict[str, Any]) -> list[str]:
+    """Both idle measurements per size, or nothing for files without memory."""
+    sizes = [s for s in results.get("sizes", []) if isinstance(s.get("memory"), dict)]
+    if not sizes:
+        return []
+    rows = [
+        "| Pool size | Idle | VMs measured | Idle memory per VM (PSS) p50 (MiB) | max | sum "
+        "| Host memory used per VM (MiB) | Noise per VM (MiB) |",
+        "|---:|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for size in sizes:
+        for point, label in IDLE_POINTS:
+            idle = idle_memory(size, point)
+            pss = idle["pss"]
+            listed = "n/a" if idle["listed"] is None else idle["listed"]
+            rows.append(
+                f"| {size['size']} | {label} | {pss.get('n', 0)} of {listed} "
+                f"| {_mib(pss.get('p50'))} | {_mib(pss.get('max'))} | {_mib(pss.get('sum'))} "
+                f"| {idle['host']} | {idle['noise']} |"
+            )
+    return rows
+
+
+def _legacy_host(results: dict[str, Any]) -> bool:
+    return any(
+        idle_memory(size, point)["legacy"] for size in results.get("sizes", []) for point, _ in IDLE_POINTS
+    )
 
 
 def footer(results: dict[str, Any]) -> list[str]:
@@ -137,6 +239,22 @@ def render(results: dict[str, Any], fmt: str = "markdown") -> str:
     lines.append("")
     lines += table(results)
     lines.append("")
+    mem = memory_table(results)
+    if mem:
+        lines += mem
+        lines.append("")
+        lines.append(
+            "Idle memory: PSS of each Firecracker process (smaps_rollup), the headline figure. "
+            "Host memory used per VM: the drop in host MemAvailable (median of several samples) "
+            "from a baseline without the pool, divided by the VMs running; the baseline is taken "
+            "just before the pool starts for the startup row and just after it closes for the "
+            "after-runs row. The noise is the larger of the samples' jitter and the drift between "
+            "the two no-pool baselines; a drop within it is shown as below noise. The main table "
+            "shows the measurement after startup."
+        )
+        if _legacy_host(results):
+            lines += ["", LEGACY_HOST_NOTE]
+        lines.append("")
     lines += footer(results)
     return "\n".join(lines) + "\n"
 

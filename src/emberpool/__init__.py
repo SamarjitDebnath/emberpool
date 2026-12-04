@@ -3,8 +3,18 @@
 The public API is exactly what this module exports.
 """
 
-from emberpool._types import IsolationError, Result
+from emberpool._types import FilePolicy, FileRecord, IsolationError, PoolExhausted, PoolStats, Result
 from emberpool._settings import Settings
 from emberpool.pool import Sandbox, SandboxPool
 
-__all__ = ["SandboxPool", "Sandbox", "Result", "Settings", "IsolationError"]
+__all__ = [
+    "SandboxPool",
+    "Sandbox",
+    "Result",
+    "Settings",
+    "FilePolicy",
+    "FileRecord",
+    "IsolationError",
+    "PoolExhausted",
+    "PoolStats",
+]

@@ -7,6 +7,9 @@ setup puts everything a pool needs into one folder (default /var/lib/emberpool):
     rootfs.ext4           the guest image: Alpine minirootfs + python3 + agent
     rootfs.json           what rootfs.ext4 was built from (for idempotence)
     jail/                 the jail base (jails, template snapshot, ledger)
+    templates/            saved templates, created by the first pool that
+                          saves one (see _tstore.py); `setup
+                          --rebuild-templates` and teardown remove it
     config.json           the paths above, read by Settings
 
 Every download is checked against a SHA256 pinned here before it is used; a
@@ -213,6 +216,10 @@ class Layout:
         return self.dir / "jail"
 
     @property
+    def templates(self) -> Path:
+        return self.dir / _settings.TEMPLATES_NAME
+
+    @property
     def build(self) -> Path:
         return self.dir / "build"  # temporary, removed after each setup
 
@@ -400,13 +407,16 @@ async def setup(
     pins: Mapping[str, ArchPins] | None = None,
     checks: bool = True,
     kernel_source: str | None = None,
+    rebuild_templates: bool = False,
 ) -> None:
     """Install binaries, kernel and guest image into `layout.dir` and write
     its config. Idempotent: a file whose hash (or build stamp) is right is
     kept; `force` rebuilds everything. `checks=False` skips the platform,
     root and host-tool checks (unit tests only). `kernel_source` takes the
     guest kernel from another https URL (a mirror) or a local file instead of
-    the pinned URL; it must still match the pinned SHA256."""
+    the pinned URL; it must still match the pinned SHA256.
+    `rebuild_templates` deletes the saved-template store first, so the next
+    pool builds fresh templates."""
     if checks:
         _require_platform()
         _require_root()
@@ -421,6 +431,8 @@ async def setup(
         layout.dir.mkdir(mode=0o755, parents=True)
         os.chmod(layout.dir, 0o755)
     _private_dir(layout.dir, "setup folder")
+    if rebuild_templates:
+        _remove_templates(layout, say, raise_busy=True)
     if layout.build.exists() or layout.build.is_symlink():
         await asyncio.to_thread(_remove_build, layout)
     layout.build.mkdir(mode=0o700)
@@ -447,6 +459,28 @@ async def setup(
                 "the pool still refuses to start unless VMGenID works")
     finally:
         await asyncio.to_thread(_remove_build, layout)
+
+
+def _remove_templates(layout: Layout, say: Say, *, raise_busy: bool) -> list[str]:
+    """Delete the saved-template store in the setup folder by exact names.
+    Returns what was left. A store in use raises SetupError (raise_busy) or
+    is reported as left."""
+    from emberpool import _tstore
+
+    existed = os.path.lexists(layout.templates)
+    try:
+        left = _tstore.remove_store(layout.templates)
+    except _tstore.StoreBusy as e:
+        if raise_busy:
+            raise SetupError(f"{e}; stop it first") from None
+        return [f"{layout.templates}: in use by a running pool; stop it first"]
+    except OSError as e:
+        left = [f"{layout.templates}: {e.strerror}"]
+    if left and raise_busy:
+        raise SetupError("could not delete the saved templates: " + "; ".join(left))
+    if existed and not left:
+        say(f"removed: {layout.templates}")
+    return left
 
 
 def _remove_build(layout: Layout) -> None:
@@ -902,6 +936,7 @@ async def teardown(
             reason = "not empty" if e.errno in (errno.ENOTEMPTY, errno.EEXIST) else e.strerror
             left.append(f"{path}: {reason}")
 
+    left.extend(await asyncio.to_thread(_remove_templates, layout, say, raise_busy=False))
     cgroup = cgroup_root / prefix
     if cgroup.is_dir() and not cgroup.is_symlink():
         remove(cgroup, folder=True)

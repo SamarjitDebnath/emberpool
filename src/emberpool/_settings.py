@@ -23,6 +23,11 @@ IsolationError naming what is missing.
     prefix          EMBERPOOL_PREFIX       ep
     vcpus           EMBERPOOL_VCPUS        1
     memory_mib      EMBERPOOL_MEMORY_MIB   512
+    template_dir    EMBERPOOL_TEMPLATE_DIR <setup dir>/templates
+
+The setup dir is the folder holding the config file that was read, else
+/var/lib/emberpool. template_dir is where saved templates are kept between
+pool starts (see _tstore.py).
 """
 
 from __future__ import annotations
@@ -60,7 +65,9 @@ _ENV = {
     "prefix": "EMBERPOOL_PREFIX",
     "vcpus": "EMBERPOOL_VCPUS",
     "memory_mib": "EMBERPOOL_MEMORY_MIB",
+    "template_dir": "EMBERPOOL_TEMPLATE_DIR",
 }
+TEMPLATES_NAME = "templates"
 _DEFAULTS: dict[str, object] = {
     "jail_base": Path("/srv/jailer"),
     "jail_uid": 10123,
@@ -95,6 +102,8 @@ class Settings:
                          CPUs' worth of time.
     memory_mib:          guest memory in MiB (128-65536). The VMM's cgroup
                          memory limit is this plus a fixed VMM overhead.
+    template_dir:        folder for saved templates (default: "templates"
+                         in the setup folder).
     """
 
     firecracker: Path | None = None
@@ -107,6 +116,7 @@ class Settings:
     prefix: str | None = None
     vcpus: int | None = None
     memory_mib: int | None = None
+    template_dir: Path | None = None
 
     def resolve(self, environ: Mapping[str, str] | None = None) -> Settings:
         """A copy with every unset field filled from the environment (then the
@@ -141,6 +151,9 @@ class Settings:
                     value = file_values[f.name]
                 elif f.name in _DEFAULTS:
                     value = _DEFAULTS[f.name]
+                elif f.name == "template_dir":
+                    setup_dir = config_path.parent if config_path is not None else DEFAULT_DIR
+                    value = setup_dir / TEMPLATES_NAME
                 else:
                     missing.append(f.name)
                     continue
@@ -149,7 +162,7 @@ class Settings:
 
     def _validated(self) -> Settings:
         paths: dict[str, Path] = {}
-        for name in (*_FILES, "jail_base"):
+        for name in (*_FILES, "jail_base", "template_dir"):
             value = getattr(self, name)
             if not isinstance(value, (str, Path)):
                 raise ValueError(f"settings.{name} must be a path: {value!r}")
@@ -171,6 +184,9 @@ class Settings:
         base = paths["jail_base"]
         if base.exists() and not base.is_dir():
             raise ValueError(f"settings.jail_base is not a folder: {str(base)!r}")
+        tdir = paths["template_dir"]
+        if os.path.lexists(tdir) and (tdir.is_symlink() or not tdir.is_dir()):
+            raise ValueError(f"settings.template_dir is not a folder (or is a symlink): {str(tdir)!r}")
         ids: dict[str, int] = {}
         for name in ("jail_uid", "jail_gid"):
             value = getattr(self, name)
