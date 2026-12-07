@@ -477,6 +477,62 @@ async def test_pool_start_failure_tears_down(parts, tmp_path):
     assert_clean(parts)
 
 
+@contextlib.asynccontextmanager
+async def fake_stdio():
+    import anyio
+
+    to_server, server_reads = anyio.create_memory_object_stream(0)
+    server_writes, from_server = anyio.create_memory_object_stream(0)
+    async with to_server, server_reads, server_writes, from_server:
+        to_server.close()  # the client hangs up at once
+        yield server_reads, server_writes
+
+
+async def test_stdio_pool_start_failure_is_unwrapped(parts, tmp_path, monkeypatch):
+    eng, net, ex, _ = parts
+    eng.fail_build = True
+    monkeypatch.setattr(srv, "stdio_server", fake_stdio)
+    policy = Policy.load(write_policy(tmp_path))
+    with pytest.raises(IsolationError):
+        await srv.serve(policy, _pool_factory=lambda p: make_pool(parts))
+    assert_clean(parts)
+
+
+async def test_stdio_closes_the_pool_when_the_client_hangs_up(parts, tmp_path, monkeypatch):
+    pools: list[SandboxPool] = []
+
+    def factory(policy: Policy) -> SandboxPool:
+        pools.append(make_pool(parts))
+        return pools[-1]
+
+    monkeypatch.setattr(srv, "stdio_server", fake_stdio)
+    await asyncio.wait_for(srv.serve(Policy.load(write_policy(tmp_path)), _pool_factory=factory), 10)
+    assert len(pools) == 1 and not pools[0].is_open
+    assert_clean(parts)
+
+
+async def test_signal_cancels_serving_once(parts):
+    import signal
+
+    async def body() -> srv._StopOnSignal:
+        with srv._signals() as stop:
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.sleep(5)
+        return stop
+
+    task = asyncio.create_task(body())
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+
+    async def disarmed() -> None:
+        with srv._signals() as stop:
+            stop.armed = False
+            os.kill(os.getpid(), signal.SIGTERM)  # ignored: teardown is not interrupted
+            await asyncio.sleep(0.2)
+
+    await asyncio.wait_for(disarmed(), 5)
+
+
 # -- vm ------------------------------------------------------------------------------
 
 
@@ -503,21 +559,27 @@ async def test_stdio_server_on_a_real_pool(engine_config, test_prefix, tmp_path)
     errlog = tmp_path / "server.err"
     assert our_netns(test_prefix) == set()
     with private_host(test_prefix) as host:
+        # Started from this thread, the server inherits its namespace. Not
+        # `ip netns exec`: that remounts /sys, hiding the cgroup hierarchy
+        # the jailer needs.
         params = StdioServerParameters(
-            command="ip",
-            args=["netns", "exec", host, sys.executable, "-m", "emberpool.cli", "mcp", "--policy", str(policy)],
+            command=sys.executable,
+            args=["-m", "emberpool.cli", "mcp", "--policy", str(policy)],
             env=env,
             cwd=str(Path(__file__).resolve().parent.parent),
         )
-        with errlog.open("w") as err:
-            async with Client(stdio_client(params, errlog=err), read_timeout_seconds=300) as client:
-                status = (await client.call_tool("sandbox_status", {})).structured_content
-                assert status["ready"] is True and status["network"] == "deny"
-                res = await client.call_tool("execute_python", {"code": "print(1 + 1)", "timeout": 120})
-                assert res.is_error is False, res.content[0].text
-                d = res.structured_content
-                assert d["guest"]["stdout"] == "2\n" and d["guest"]["exit_code"] == 0, d
-                assert d["host"]["error"] is None and d["host"]["trace_complete"] is True
+        try:
+            with errlog.open("w") as err:
+                async with Client(stdio_client(params, errlog=err), read_timeout_seconds=300) as client:
+                    status = (await client.call_tool("sandbox_status", {})).structured_content
+                    assert status["ready"] is True and status["network"] == "deny"
+                    res = await client.call_tool("execute_python", {"code": "print(1 + 1)", "timeout": 120})
+                    assert res.is_error is False, res.content[0].text
+                    d = res.structured_content
+                    assert d["guest"]["stdout"] == "2\n" and d["guest"]["exit_code"] == 0, d
+                    assert d["host"]["error"] is None and d["host"]["trace_complete"] is True
+        except BaseException as e:
+            raise AssertionError(f"server stderr:\n{errlog.read_text()}") from e
         assert "Traceback" not in errlog.read_text(), errlog.read_text()
         assert our_netns(test_prefix) == {host}
     assert our_netns(test_prefix) == set()

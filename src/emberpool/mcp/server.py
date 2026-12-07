@@ -470,8 +470,20 @@ async def _serve_stdio(
                     server = build_server(Executor(pool, limits))
                     await server.run(read_stream, write_stream, server.create_initialization_options())
                     stop.armed = False
+        except BaseExceptionGroup as group:
+            # The transport's task group wraps what the pool raised (an
+            # IsolationError at start): hand the caller that error.
+            raise _single(group) from None
         finally:
             stop.armed = False
+
+
+def _single(group: BaseExceptionGroup[BaseException]) -> BaseException:
+    """The one exception inside nested single-member groups, else the group."""
+    err: BaseException = group
+    while isinstance(err, BaseExceptionGroup) and len(err.exceptions) == 1:
+        err = err.exceptions[0]
+    return err
 
 
 async def _serve_http(
