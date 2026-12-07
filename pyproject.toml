@@ -31,6 +31,10 @@ dependencies = [
     "httpx>=0.29.0",
 ]
 
+[project.optional-dependencies]
+# MCP server (`emberpool mcp`). The core package never imports it.
+mcp = ["mcp>=2.3.0,<3"]
+
 [project.scripts]
 emberpool = "emberpool.cli:main"
 
