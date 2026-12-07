@@ -244,7 +244,9 @@ def create_app(
                 body = await _read_body(request, executor.limits.max_request_bytes)
             except TimeoutError:
                 return _error(408, "request_timeout", "the request body did not arrive in time")
-            response = await executor.execute(ExecRequest.from_json(body, executor.limits))
+            # Decoding up to max_request_bytes of JSON is CPU work: off the loop.
+            parsed = await asyncio.to_thread(ExecRequest.from_json, body, executor.limits)
+            response = await executor.execute(parsed)
         except RequestError as e:
             return _error(400, "bad_request", str(e), field=e.field)
         except Busy as e:
