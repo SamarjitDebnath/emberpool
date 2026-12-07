@@ -55,7 +55,7 @@ jobs:
             done
           fi
 
-      - run: uv sync --locked
+      - run: uv sync --locked --extra mcp --extra server
 
       - name: emberpool setup and check
         run: |

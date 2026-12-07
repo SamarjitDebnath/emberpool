@@ -50,8 +50,18 @@ def test_minimal_fixed_pool_defaults():
     assert p.service_limits() == {"default_timeout": 30.0, "max_timeout": 300.0, "max_code_bytes": 1024 * 1024}
 
 
-def test_example_round_trip():
-    p = Policy.load(EXAMPLE)
+def _example_copy(tmp_path: Path) -> Path:
+    # Policy.load checks the file's owner. The checkout may belong to another
+    # user than the one running the tests (for example a CI runner's checkout
+    # tested as root), so load a private copy.
+    dst = tmp_path / "policy.toml"
+    dst.write_bytes(EXAMPLE.read_bytes())
+    dst.chmod(0o644)
+    return dst
+
+
+def test_example_round_trip(tmp_path):
+    p = Policy.load(_example_copy(tmp_path))
     assert p.network.allow == ("pypi.org", "files.pythonhosted.org")
     assert p.size is None
     kw = p.pool_kwargs()
@@ -143,7 +153,7 @@ async def test_kwargs_build_fixed_pool(tmp_path, test_prefix):
 
 
 async def test_kwargs_build_elastic_pool(tmp_path, test_prefix):
-    p = Policy.load(EXAMPLE)
+    p = Policy.load(_example_copy(tmp_path))
     eng, net, ex = FakeEngine(), FakeNetPolicy(prefix=test_prefix), FakeExecClient()
     async with SandboxPool(**p.pool_kwargs(), _engine=eng, _netpolicy=net, _exec=ex, _workdir=tmp_path) as pool:
         assert pool.size is None
