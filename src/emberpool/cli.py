@@ -26,6 +26,12 @@
         process. Needs the `server` extra and a bearer token, from
         EMBERPOOL_API_TOKEN or a root-owned mode 0600 token file; refuses to
         start without one. See docs/26-http.md.
+    sudo emberpool mcp --policy FILE [--transport stdio|http] [--host H] [--port N]
+                       [--token-file FILE]
+        Serve MCP tools that run code in sandboxes, with one pool configured
+        by the policy file. Needs the mcp extra (pip install 'emberpool[mcp]').
+        The HTTP transport binds 127.0.0.1 by default and refuses to start
+        without a bearer token ($EMBERPOOL_MCP_TOKEN or --token-file).
 
 Exit codes: 0 success, 1 failure or not ready, 2 usage error.
 """
@@ -43,6 +49,7 @@ from pathlib import Path
 
 from emberpool import _settings
 from emberpool import _setup
+from emberpool import mcp as _mcp
 
 __all__ = ["main"]
 
@@ -96,6 +103,15 @@ def _parser() -> argparse.ArgumentParser:
         help="file holding the bearer token (root-owned, mode 0600); default $EMBERPOOL_API_TOKEN",
     )
     p.add_argument("--workers", type=int, default=1, help="must be 1: one pool per process")
+    p = sub.add_parser("mcp", help="serve MCP tools that run code in sandboxes (root; needs emberpool[mcp])")
+    p.add_argument("--policy", type=Path, required=True, help="policy file: network, pool, limits")
+    p.add_argument("--transport", choices=_mcp.TRANSPORTS, default="stdio", help="default stdio")
+    p.add_argument("--host", default=_mcp.DEFAULT_HOST, help=f"HTTP only (default {_mcp.DEFAULT_HOST})")
+    p.add_argument("--port", type=int, default=_mcp.DEFAULT_PORT, help=f"HTTP only (default {_mcp.DEFAULT_PORT})")
+    p.add_argument(
+        "--token-file", type=Path,
+        help=f"HTTP only: file holding the bearer token (root-owned, mode 0600); default ${_mcp.TOKEN_ENV}",
+    )
     return ap
 
 
@@ -156,6 +172,40 @@ async def _build_rootfs(output: Path, debug_console: bool) -> None:
         os.chown(out, int(uid), int(gid))
 
 
+def _serve_mcp(args: argparse.Namespace) -> int:
+    """`emberpool mcp`. Every message goes to stderr: on stdio, stdout is the
+    protocol stream."""
+
+    def fail(message: str) -> int:
+        print(f"emberpool mcp: {message}", file=sys.stderr)
+        return 1
+
+    try:
+        from emberpool.mcp import server
+    except ModuleNotFoundError as e:
+        if e.name is None or not (e.name == "mcp" or e.name.startswith(("mcp.", "mcp_types", "uvicorn"))):
+            raise
+        return fail("needs the mcp extra: pip install 'emberpool[mcp]'")
+    from emberpool._types import IsolationError
+    from emberpool.policy import Policy
+
+    if args.transport != "http" and args.token_file is not None:
+        return fail("--token-file applies only to --transport http")
+    try:
+        policy = Policy.load(_abs(args.policy))
+        token = server.read_token(os.environ, args.token_file) if args.transport == "http" else None
+        asyncio.run(
+            server.serve(policy, transport=args.transport, host=args.host, port=args.port, token=token)
+        )
+    except (ValueError, server.ServeError) as e:
+        return fail(str(e))
+    except IsolationError as e:
+        return fail(f"cannot start the pool: {e}")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        return 0
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "serve":
@@ -163,6 +213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _serve(args)
         except KeyboardInterrupt:
             return 130
+    if args.command == "mcp":
+        return _serve_mcp(args)
     try:
         if args.command == "setup":
             asyncio.run(

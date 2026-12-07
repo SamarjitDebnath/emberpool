@@ -31,6 +31,15 @@ dependencies = [
     "httpx>=0.29.0",
 ]
 
+[project.optional-dependencies]
+# MCP server (`emberpool mcp`). The core package never imports it.
+mcp = ["mcp>=2.3.0,<3"]
+# HTTP server (`emberpool serve`). The core package never imports it.
+server = [
+    "fastapi>=0.165.2",
+    "uvicorn>=0.55.0",
+]
+
 [project.scripts]
 emberpool = "emberpool.cli:main"
 
@@ -41,12 +50,6 @@ Source = "https://github.com/SamarjitDebnath/emberpool"
 Issues = "https://github.com/SamarjitDebnath/emberpool/issues"
 Changelog = "https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md"
 Security = "https://github.com/SamarjitDebnath/emberpool/security/policy"
-
-[project.optional-dependencies]
-server = [
-    "fastapi>=0.165.2",
-    "uvicorn>=0.55.0",
-]
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
