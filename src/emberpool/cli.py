@@ -20,6 +20,13 @@
     sudo emberpool build-rootfs OUTPUT [--debug-console]
         Build only the guest image, at OUTPUT (for development).
 
+    sudo emberpool serve --policy FILE [--host 127.0.0.1] [--port 8080]
+                         [--token-file FILE]
+        Serve the HTTP API for one pool built from the policy file, in one
+        process. Needs the `server` extra and a bearer token, from
+        EMBERPOOL_API_TOKEN or a root-owned mode 0600 token file; refuses to
+        start without one. See docs/26-http.md.
+
 Exit codes: 0 success, 1 failure or not ready, 2 usage error.
 """
 
@@ -38,6 +45,9 @@ from emberpool import _settings
 from emberpool import _setup
 
 __all__ = ["main"]
+
+# What the `server` extra installs (directly or through fastapi).
+_SERVER_DEPS = frozenset({"fastapi", "starlette", "uvicorn", "pydantic"})
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,7 +86,50 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("build-rootfs", help="build only the guest image (root)")
     p.add_argument("output", type=Path)
     p.add_argument("--debug-console", action="store_true", help="passwordless root on ttyS0")
+
+    p = sub.add_parser("serve", help="serve the HTTP API for one pool (root; needs emberpool[server])")
+    p.add_argument("--policy", type=Path, required=True, help="policy file (TOML)")
+    p.add_argument("--host", default="127.0.0.1", help="address to bind (default 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8080, help="port to bind (default 8080)")
+    p.add_argument(
+        "--token-file", type=Path,
+        help="file holding the bearer token (root-owned, mode 0600); default $EMBERPOOL_API_TOKEN",
+    )
+    p.add_argument("--workers", type=int, default=1, help="must be 1: one pool per process")
     return ap
+
+
+def _serve(args: argparse.Namespace) -> int:
+    def fail(code: int, message: str) -> int:
+        print(f"emberpool serve: {message}", file=sys.stderr)
+        return code
+
+    if args.workers != 1:
+        return fail(2, "exactly one worker is supported: one pool per process")
+    web = os.environ.get("WEB_CONCURRENCY")
+    if web is not None and web.strip() != "1":
+        return fail(2, "WEB_CONCURRENCY must be unset or 1: one pool per process")
+    if not 1 <= args.port <= 65535:
+        return fail(2, "--port must be in 1..65535")
+    try:
+        from emberpool.server import app as server
+    except ModuleNotFoundError as e:
+        if (e.name or "").partition(".")[0] not in _SERVER_DEPS:
+            raise
+        return fail(1, "the HTTP server needs the server extra: pip install 'emberpool[server]'")
+    from emberpool.policy import Policy
+
+    try:
+        token = server.load_token(os.environ, args.token_file)
+        policy = Policy.load(args.policy)
+    except ValueError as e:
+        return fail(1, str(e))
+    # The token stays in this process only: no child process inherits it.
+    os.environ.pop(server.TOKEN_ENV, None)
+    try:
+        return server.serve(policy, token, host=args.host, port=args.port)
+    except ValueError as e:
+        return fail(1, str(e))
 
 
 def _abs(path: Path) -> Path:
@@ -105,6 +158,11 @@ async def _build_rootfs(output: Path, debug_console: bool) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "serve":
+        try:
+            return _serve(args)
+        except KeyboardInterrupt:
+            return 130
     try:
         if args.command == "setup":
             asyncio.run(
