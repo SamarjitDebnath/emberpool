@@ -27,7 +27,13 @@ jobs:
         os: [ubuntu-24.04-arm, ubuntu-latest]
         # 3.12 is the minimum (requires-python); the rest match the classifiers.
         python-version: ["3.12", "3.13", "3.14", "3.15"]
-    name: unit (${{ matrix.os }}, Python ${{ matrix.python-version }})
+        # One entry also installs the adapter extras, so the MCP and HTTP
+        # server tests run; the others check that the core works without them.
+        include:
+          - os: ubuntu-24.04-arm
+            python-version: "3.12"
+            adapters: true
+    name: unit (${{ matrix.os }}, Python ${{ matrix.python-version }}${{ matrix.adapters && ', mcp + server' || '' }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -35,8 +41,18 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --locked
-      - run: uv run pytest -q
+      - name: Install
+        env:
+          ADAPTERS: ${{ matrix.adapters || false }}
+        run: |
+          if [ "$ADAPTERS" = true ]; then
+            uv sync --locked --extra mcp --extra server
+            # Fail here rather than let the adapter tests skip.
+            uv run --no-sync python -c "import mcp, fastapi, uvicorn"
+          else
+            uv sync --locked
+          fi
+      - run: uv run --no-sync pytest -q
         env:
           EMBERPOOL_TEST_PREFIX: ep-ci
       - name: Guest protocol copy is identical

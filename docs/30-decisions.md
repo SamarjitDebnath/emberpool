@@ -195,3 +195,34 @@ Design decisions, newest last. Related: [scope](00-scope.md) · [API](20-api.md)
 **Decision:** A pool accepts files only with `files=FilePolicy(...)`, which switches each direction on separately and sets size and count limits; without it, any `files` or `outputs` argument fails before a VM is used. Inputs are sent by the host in the request frame, checked on both sides, and written read-only under the run's `in/`. Outputs are pulled by the host, only the paths the caller names under `out/`, read from the scratch drive with debugfs after the VM is killed: regular files with one link, within the limits, never mounted. The guest never sends files. The host records size and sha256 of every file both ways in `Result`; nothing about files enters the network trace.
 **Why:** The user's requirement: transfers are secured and need the host's permission. Pulling outputs from the disk after the kill means guest code cannot push data or choose what leaves.
 **Rejected:** File transfer on by default; outputs sent by the guest agent; mounting the scratch drive to read outputs.
+
+## Servers are optional extras over one execution layer
+**Date:** 2026-12-07
+**Decision:** The MCP server (`emberpool[mcp]`) and the HTTP server (`emberpool[server]`) are optional extras; `import emberpool` never imports their dependencies. Both call one framework-neutral layer, `emberpool.service`, which parses and limits requests and returns results split into host-recorded, guest-reported and advisory sections. The layer is internal in 0.3.
+**Why:** Every check happens once, below the interfaces, so MCP and HTTP cannot drift apart; the core stays dependency-minimal.
+**Rejected:** Servers in the core package; each server validating requests on its own.
+
+## Server security defaults
+**Date:** 2026-12-07
+**Decision:** Both servers bind 127.0.0.1 by default and refuse to start a network transport without a bearer token (from an environment variable or a root-owned mode 0600 file), compared in constant time. They run one process with one pool. The network policy comes from the server's policy file, never from a request. TLS is left to a reverse proxy.
+**Why:** Running code on request is remote code execution by design; an open default would be an incident.
+**Rejected:** Unauthenticated localhost servers; several workers; a per-request network policy.
+
+## Blocking API on a private event loop
+**Date:** 2026-12-07
+**Decision:** `SyncSandboxPool` runs the async pool on one private event loop in a daemon thread. Calls are thread-safe and bounded; it refuses to run from inside a running event loop. Pools still open at interpreter exit are closed by a `threading` exit hook, which runs before executors shut down.
+**Why:** Scripts and thread-based frameworks need a blocking call; a private loop keeps the async pool unchanged.
+**Rejected:** A second, synchronous implementation; `asyncio.run` per call (a pool per call).
+
+## Trace export with a hash chain
+**Date:** 2026-12-07
+**Decision:** `export_jsonl` writes a separate, versioned format (`emberpool-trace-export/1`): one line per event, each chained to the previous with sha256 over canonical JSON, and an end line whose hash also covers the event count and completeness. An optional key adds an HMAC over the final hash. `verify_jsonl` never raises on hostile input. The `Trace` schema itself is unchanged.
+**Why:** Callers keeping traces as evidence need to detect edits. Without a key the chain only catches accidental damage; with a key, or with the final hash stored elsewhere, it catches deliberate edits.
+**Rejected:** Changing the `Trace` schema; signing inside the library with a built-in key.
+
+## Policy files
+**Date:** 2026-12-07
+**Decision:** A strict TOML file (schema 1, read with `tomllib`) holds the network allowlist, pool shape, guest limits, file transfer and service limits. Unknown keys and out-of-range values are rejected with the key and line named; domain names go through the same parser as `network=`; the file must be a regular file owned by root or the current user and not writable by others.
+**Why:** A deployment's policy should be reviewable in a pull request, and both servers need one configuration source.
+**Rejected:** Policy in environment variables; YAML (a dependency); a lenient parser.
+

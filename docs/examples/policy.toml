@@ -1,0 +1,36 @@
+# emberpool policy file, schema 1. Load it with emberpool.Policy.load(path).
+# Every table except [pool] is optional; unknown tables or keys are an error.
+schema = 1
+
+[network]
+# Domain names code may reach. Empty or absent: no network at all.
+allow = ["pypi.org", "files.pythonhosted.org"]
+
+[pool]
+# Elastic: up to 8 VMs under load, 1 kept ready when idle.
+# For a fixed pool, set `size = 4` instead of these.
+max_size = 8
+min_size = 1
+low_water = 1
+refill_concurrency = 2
+idle_ttl = 300
+# Replace the template once a day.
+template_max_age = 86400
+
+[limits]
+vcpus = 1
+memory_mib = 512
+
+[files]
+# File transfer, each direction off unless turned on here.
+inbound = true
+outbound = false
+max_in_bytes = 1048576
+max_out_bytes = 1048576
+max_files = 16
+
+[service]
+# Seconds, for a service layer in front of the pool.
+default_timeout = 30
+max_timeout = 300
+max_code_bytes = 262144

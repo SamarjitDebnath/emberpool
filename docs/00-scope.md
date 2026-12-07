@@ -2,11 +2,11 @@
 
 What emberpool does and does not do.
 
-Related: [setup](10-setup.md) · [API](20-api.md) · [decisions](30-decisions.md) · [threat model](decisions/0001-threat-model.md)
+Related: [setup](10-setup.md) · [API](20-api.md) · [MCP server](25-mcp.md) · [HTTP server](26-http.md) · [decisions](30-decisions.md) · [threat model](decisions/0001-threat-model.md)
 
 ## Status
 
-Alpha. The library is implemented for v0.1 and runs end to end under nested virtualization on aarch64 and x86_64: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It is on PyPI but has not yet been run on bare metal. Any number marked `TARGET` is a goal, not a measurement.
+Alpha. The library is implemented for 0.3 and runs end to end under nested virtualization on aarch64 and x86_64: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It is on PyPI but has not yet been run on bare metal. Any number marked `TARGET` is a goal, not a measurement.
 
 ## What it is
 
@@ -18,6 +18,8 @@ A Python library that gives an AI agent a disposable Linux microVM for each piec
 - **Network audit trail.** Every DNS query and every connection verdict is recorded on the host and returned with the result.
 - **Default-deny egress.** Code has no network unless the caller allowlists domain names.
 - **Host-controlled file transfer.** Off by default. With a file policy, the caller can send input files with a run and name output files for the host to read back after the VM is killed.
+- **Async and blocking APIs.** `SandboxPool` for asyncio; `SyncSandboxPool`, a thin wrapper that runs it on a private event loop thread, for scripts and worker threads. Isolation is the same.
+- **Optional servers.** An MCP server and an HTTP server put one pool behind a network interface, configured by a policy file. They are adapters over the library, not a separate sandbox (see [Adapters](#adapters)).
 
 ## How it works
 
@@ -50,6 +52,22 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 | File transfer | Host-initiated and host-recorded: the host checks and sends the inputs, reads only the outputs it named from the scratch drive after the kill (userspace, never mounted, size-capped) and computes every manifest | No for what moved and its manifests; output content is written by guest code and untrusted |
 | stdout / stderr accuracy | Agent inside the guest | Yes; convenience only |
 
+## Adapters
+
+The MCP server (`emberpool mcp`, [docs](25-mcp.md)) and the HTTP server (`emberpool serve`, [docs](26-http.md)) are optional extras. They change who can ask for a run, not how a run is isolated.
+
+- **No isolation of their own.** Every request goes through one service layer, which checks it against the server's limits and file policy before a VM is taken, then runs it with `SandboxPool.run`. The VM, jailer, namespace, egress policy and trace are the library's, unchanged.
+- **The policy file decides.** Egress, pool shape, file transfer and request limits come only from the policy file the server was started with. A request has no network field and cannot widen any of them.
+- **One process, one pool.** Each server runs a single worker. A pool's network resources are host-wide, so a second worker would be a second pool fighting over them; the HTTP server refuses `--workers` other than 1.
+- **Token auth.** Over HTTP both servers refuse to start without a bearer token (from a root-owned private file, or an environment variable), check it in constant time on every request, and answer 401 to a missing or wrong token. The one exception is an anonymous `GET /health` on the HTTP server, which reveals only whether the pool is ready.
+- **Loopback by default.** Both bind `127.0.0.1` unless told otherwise, and speak plain HTTP. Serving beyond the host needs a TLS-terminating reverse proxy in front. On loopback the MCP server also checks `Host` and `Origin` against DNS rebinding.
+- **Results keep their labels.** Every response separates `host` (recorded by the host: evidence), `guest` (reported by sandboxed code: untrusted) and `advisory` (the scratch drive's end state). Error messages are fixed host-chosen text and never repeat the request.
+
+Known limits:
+
+- **MCP over stdio reads one message per line, without a size limit.** The peer is the client that launched the server, which can already run the command. The HTTP transports bound every request body.
+- **An MCP stdio client may kill the server early.** Some clients send SIGKILL a few seconds after closing the server's stdin. Pool teardown can then be cut short and leave VMs, namespaces or jails behind; the next start with the same prefix recovers them from the ledger, and `sudo emberpool teardown` removes them.
+
 ## Networking
 
 - Each VM runs in its own network namespace with identical inside addressing, so clones of one snapshot never clash. See [decisions](30-decisions.md).
@@ -61,8 +79,7 @@ Everything the sandbox cannot be trusted to report honestly is enforced and obse
 ## Not in scope
 
 - Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
-- A blocking (sync) API. v0.1 is asyncio only.
-- Running without root. v0.1 must run as root on the host.
+- Running without root. emberpool must run as root on the host.
 - Long-lived or interactive sandboxes. A sandbox lives for one run.
 - Non-Linux hosts. Firecracker needs Linux with KVM. On a Mac, run inside a Linux VM with nested virtualization, for development only.
 - GPU access.

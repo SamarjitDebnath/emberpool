@@ -6,6 +6,25 @@ All notable changes to emberpool are listed here, newest first.
 
 emberpool follows [semantic versioning](https://semver.org/), with the usual rule for 0.x releases: while the version is 0.x, a **minor** bump (0.1 to 0.2) may break the API, and a **patch** release (0.1.0 to 0.1.1) will not. Pre-releases such as `0.1.0a1` carry no stability promise; pip installs them only with `--pre`.
 
+## 0.3.0 (2026-12-07)
+
+New ways to use emberpool, all opt-in. Existing code keeps working; the guest protocol is unchanged, so no guest image rebuild is needed.
+
+### Added
+
+- **Blocking API.** `SyncSandboxPool` takes `SandboxPool`'s arguments and runs it on a private event loop in a daemon thread, for scripts, notebooks and frameworks that call tools from threads. It refuses to run inside a running event loop.
+- **MCP server.** `pip install 'emberpool[mcp]'`, then `emberpool mcp --policy FILE`: tools `execute_python` and `sandbox_status`, over stdio, or over HTTP with a required bearer token, bound to 127.0.0.1 by default.
+- **HTTP server.** `pip install 'emberpool[server]'`, then `emberpool serve --policy FILE`: `POST /execute` and `GET /health`, one worker, a required bearer token, 127.0.0.1 by default, 503 with Retry-After when the pool is busy. TLS is left to a reverse proxy.
+- **Policy file.** `Policy.load(path)` reads a strict TOML file with the network allowlist, pool shape, guest limits, file transfer and service limits, so a deployment's policy can be reviewed. Both servers are configured by one.
+- **Tamper-evident trace export.** `export_jsonl` writes a run's trace as hash-chained JSON lines, with an optional HMAC key; `verify_jsonl` detects any edit, removal, insertion or reordering.
+- `SandboxPool.files` and `SandboxPool.is_open`, read-only properties.
+- `examples/code_loop.py`: an LLM that writes Python for a task, runs it in a sandbox (in-process, or through `emberpool serve` from a laptop without KVM), and feeds failures back until it succeeds or a limit is hit.
+
+### Security
+
+- Both servers add no isolation of their own: they share one execution layer that validates every request, never lets the caller set the network policy, and returns host-recorded, guest-reported and advisory fields in separate sections.
+- Known limits: the MCP stdio transport reads one message per line without a size limit (the peer is the client that launched the server); an MCP stdio client may kill the server a few seconds after closing stdin, cutting pool teardown short, and the next start recovers from the ledger.
+
 ## 0.2.0 (2026-12-04)
 
 New features, all opt-in: existing code using `SandboxPool(size=N)` keeps working. The guest image must be rebuilt (`sudo emberpool setup` does it), because the host and guest protocol is now version 2.

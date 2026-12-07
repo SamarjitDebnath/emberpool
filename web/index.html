@@ -249,6 +249,9 @@
   .recipes h3 .ib { width: 34px; height: 34px; border-radius: 10px; }
   .recipes h3 .i { width: 18px; height: 18px; }
   .recipes p { margin: 0 0 12px; color: var(--muted); font-size: 14.5px; }
+  .recipes p a { color: var(--fg); }
+  .adapters { margin-top: 56px; }
+  .adapters h3.lead { margin: 0 0 6px; font-size: 20px; }
 
   /* Requirements as a check run. */
   .checks .ok::before { content: "[ ok ] "; }
@@ -344,7 +347,7 @@
     <div class="prompt"><b>root@host</b>:<em>~</em># pool.run(untrusted_code)</div>
     <h1>A disposable microVM for <span class="grad">every piece of code</span> your agent runs.</h1>
     <p class="lede">A Python library that hands out Firecracker microVMs from a warm pool, destroys each one after a single run, and records on the host what the code tried to do over the network.</p>
-    <span class="pill"><i></i>v0.2.0 · alpha · on PyPI · aarch64 + x86_64 linux</span>
+    <span class="pill"><i></i>v0.3.0 · alpha · on PyPI · aarch64 + x86_64 linux</span>
     <div class="actions">
       <a class="btn primary" href="https://github.com/SamarjitDebnath/emberpool">View on GitHub</a>
       <a class="btn ghost" href="https://github.com/SamarjitDebnath/emberpool/tree/main/docs">Read the docs</a>
@@ -418,9 +421,9 @@
       <div class="card no"><div class="head"><span class="ib r"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg></span><h3>Not a fit</h3></div>
         <ul>
           <li><strong>Long-lived or interactive sandboxes.</strong> One VM serves exactly one run.</li>
-          <li><strong>No root, or no KVM.</strong> v0.1 and 0.2 run as root on Linux with <code>/dev/kvm</code>.</li>
+          <li><strong>No root, or no KVM.</strong> emberpool runs as root on Linux with <code>/dev/kvm</code>.</li>
           <li><strong>Scaling across hosts.</strong> One host, one pool per prefix, and one process that owns it.</li>
-          <li><strong>GPUs, or a blocking API.</strong> Neither exists; the API is asyncio only.</li>
+          <li><strong>GPUs.</strong> The sandbox has no GPU access.</li>
           <li><strong>Trusting what the code prints.</strong> stdout and exit code can be forged; trust the host-recorded fields.</li>
         </ul>
       </div>
@@ -528,7 +531,7 @@
   <section id="use" class="reveal">
     <div class="tag">how to use it</div>
     <h2>Four patterns cover most uses.</h2>
-    <p class="sub">All of these are the real 0.2 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
+    <p class="sub">All of these are the real 0.3 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
     <div class="recipes">
       <div><h3><span class="ib c"><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg></span>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>run.py</span></div>
@@ -600,6 +603,36 @@ print(pool.stats())</code></pre></div></div>
       </svg>
       <figcaption>Off by default. Each direction is switched on separately, with size and count limits. Symlinks, devices, FIFOs and hard links in <code>out/</code> are refused per file.</figcaption>
     </figure>
+
+    <div class="adapters">
+      <h3 class="lead">MCP and HTTP</h3>
+      <p class="sub">Two optional servers serve one pool to clients outside your Python process: an MCP server for agents, and a small JSON API. Both are adapters with no isolation of their own. Every request goes through the same service layer onto one pool built from a policy file, and a request can never widen its network, files or limits.</p>
+      <div class="recipes">
+        <div><h3><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-bot"/></svg></span>MCP server</h3><p>Any MCP client gets <code>execute_python</code> and <code>sandbox_status</code>. Results are split into <code>host</code>, <code>guest</code> and <code>advisory</code>, so the model can tell evidence from output.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>policy.toml</span></div>
+<pre><code>schema = <span class="n">1</span>
+[network]
+allow = [<span class="s">"pypi.org"</span>]   <span class="c"># absent: deny</span>
+[pool]
+size = <span class="n">2</span>
+[files]
+inbound = <span class="k">true</span>          <span class="c"># absent: no files</span>
+
+<span class="ps">$</span> pip install <span class="s">'emberpool[mcp]'</span>
+<span class="ps">$</span> sudo emberpool mcp --policy policy.toml   <span class="c"># stdio</span></code></pre></div></div>
+        <div><h3><span class="ib g"><svg class="i bfast" aria-hidden="true"><use href="#b-fastapi"/></svg></span>HTTP server</h3><p><code>POST /execute</code> with a bearer token, on loopback, one worker. It is how <a href="https://github.com/SamarjitDebnath/emberpool/blob/main/examples/code_loop.py">an LLM that writes, runs and fixes its own code</a> works from a laptop through <code>emberpool serve</code>.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>serve</span></div>
+<pre><code><span class="ps">$</span> pip install <span class="s">'emberpool[server]'</span>
+<span class="ps">$</span> sudo emberpool serve --policy policy.toml \
+    --token-file /etc/emberpool/token
+<span class="ps">$</span> curl -H <span class="s">"Authorization: Bearer $TOKEN"</span> \
+    -d <span class="s">'{"code": "print(2 + 2)"}'</span> \
+    http://127.0.0.1:8080/execute
+{<span class="s">"host"</span>: {<span class="c">... trace, files ...</span>},
+ <span class="s">"guest"</span>: {<span class="s">"stdout"</span>: <span class="s">"4\n"</span>, <span class="c">...</span>},
+ <span class="s">"advisory"</span>: {<span class="c">...</span>}}</code></pre></div></div>
+      </div>
+    </div>
   </section>
 
   <section id="trust" class="reveal">
@@ -668,6 +701,8 @@ print(pool.stats())</code></pre></div></div>
       <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg></span><h3>Setup</h3><p>Host, kernel, guest image, networking, firewall.</p></a>
       <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg></span><h3>API</h3><p>SandboxPool, Sandbox, Result, Settings and the trace format.</p></a>
       <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/30-decisions.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><h3>Decisions</h3><p>Design choices and what was rejected.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/25-mcp.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-bot"/></svg></span><h3>MCP server</h3><p>Run, tools, errors and the result's trust labels.</p></a>
+      <a class="card doc" href="https://github.com/SamarjitDebnath/emberpool/blob/main/docs/26-http.md"><span class="ib c"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></span><h3>HTTP server</h3><p>POST /execute, health, tokens and limits.</p></a>
     </div>
   </section>
 

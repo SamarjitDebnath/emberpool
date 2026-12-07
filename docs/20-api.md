@@ -21,6 +21,9 @@ Only these names, exported from `emberpool`, are public and stable once released
 | `PoolStats` | What `SandboxPool.stats()` returns: the pool's current counts |
 | `FilePolicy` | Turns on file transfer for a pool, per direction, with size and count limits |
 | `FileRecord` | One transferred file as the host measured it: path, size, SHA-256 |
+| `SyncSandboxPool` | Blocking wrapper around `SandboxPool` for threads, scripts and notebooks |
+| `Policy` | A reviewed TOML policy file: network, pool shape, limits, file transfer, service limits |
+| `export_jsonl`, `verify_jsonl`, `VerifyResult` | Tamper-evident trace export (hash chain, optional HMAC) and its verification |
 
 Everything else, including modules whose names start with `_`, is internal.
 
@@ -298,7 +301,34 @@ Output bytes are held in host memory, in the `Result`; size `max_out_bytes` for 
 
 A named tuple `(path, size, sha256)`: the relative path, the size in bytes and the lowercase hex SHA-256 of the content, measured on the host.
 
-The API is asyncio only; there is no blocking variant in v0.1. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
+The API is asyncio first; `SyncSandboxPool` (below) wraps it for blocking code. The pool is an async context manager. Leaving it destroys every VM and network namespace it created. The process must run as root.
+
+## Blocking use
+
+`SyncSandboxPool` is a blocking wrapper around `SandboxPool`, for scripts, notebooks and frameworks that call tools from worker threads. It takes exactly `SandboxPool`'s arguments and checks them when it is created, before anything starts. Isolation is the same: the async pool does all the work.
+
+```python
+from emberpool import SyncSandboxPool
+
+with SyncSandboxPool(size=2) as pool:
+    result = pool.run("print(1)", timeout=30)
+    print(result.stdout, pool.stats().ready)
+```
+
+- `with SyncSandboxPool(...) as pool:` starts the pool and closes it on exit. `pool.start()` (returns the pool) and `pool.close()` do the same by hand. A pool starts once.
+- `pool.run(code, timeout=30.0, files=None, outputs=None)` behaves like `await SandboxPool.run(...)` and returns the same `Result`; its arguments and errors are the same (`PoolExhausted`, `ValueError` for files without a `FilePolicy`, and so on).
+- `pool.stats()` returns a `PoolStats`.
+- `run` and `stats` raise `RuntimeError` if the pool is not open.
+
+**How it works.** The pool owns one private event loop in one daemon thread, and the async pool lives on that loop. Each call is handed to that loop and the calling thread waits for it. Any number of threads may call `run` at once; each call checks out its own VM.
+
+**Every wait is bounded.** Starting waits at most a fixed limit for the template build and the first restores. A run waits at most its `timeout` plus a fixed margin for teardown; past that the run is cancelled, its VM destroyed, and `TimeoutError` is raised. Closing is bounded too.
+
+**Not inside an event loop.** Calling `start`, `run` or `stats` from a thread that is running an event loop raises `RuntimeError`: it would block that loop. In async code, use `SandboxPool` directly.
+
+**Startup fails closed.** If starting fails, everything started is torn down (the loop thread included) and the error is raised, as for `SandboxPool`.
+
+**Closing.** `close()` closes the async pool on its loop, destroying every VM, then stops and joins the loop thread. It is idempotent. Runs still in progress end with the pool's error or `RuntimeError`. A pool still open when the main thread finishes is closed as the interpreter shuts down, even if the program dropped every reference to it (runs still in progress in other threads then end with `RuntimeError`); the exit hook holds pools only weakly, and an open pool stays reachable through its loop thread until it is closed. Prefer `with` or an explicit `close()`: the exit hook does not run if the process is killed.
 
 ## `Settings`
 
@@ -346,6 +376,43 @@ async with SandboxPool(size=2, settings=settings) as pool:
     ...
 ```
 
+## Policy files
+
+A policy file holds a deployment's network allowlist, pool shape, guest limits, file transfer and service limits in one TOML file, so changes to them are reviewed in a pull request like code. A full example is in [examples/policy.toml](examples/policy.toml).
+
+```python
+from emberpool import Policy, SandboxPool, Settings
+
+policy = Policy.load("/etc/emberpool/policy.toml")
+async with SandboxPool(**policy.pool_kwargs(), settings=policy.settings(Settings())) as pool:
+    ...
+```
+
+- `Policy.load(path)` reads and parses a file. The file must be a regular file (a symlink is refused), owned by root or the current user, not writable by group or others, and at most 64 KiB: the same checks as the config file `emberpool setup` writes.
+- `Policy.parse(text)` parses TOML text.
+- `policy.pool_kwargs()` returns the `SandboxPool` keyword arguments: `network`, either `size` or the elastic arguments the file sets, `files` (a `FilePolicy`, or `None`) and `template_max_age`.
+- `policy.settings(base=None)` returns `base` (or an empty `Settings`) with `vcpus` and `memory_mib` replaced where the file sets them. The file wins over `base`; every other field is left as it was.
+- `policy.service_limits()` returns a dict of plain values for a service in front of the pool: `default_timeout` and `max_timeout` (seconds) and `max_code_bytes`.
+
+Parsing is strict. An unknown table or key, a value of the wrong type (`true` is never a number, and `2.0` is not an integer), or a value out of range raises `ValueError` naming the key and its line, and nothing is created.
+
+| Key | Meaning | Range | When absent |
+|---|---|---|---|
+| `schema` | Schema version | `1` | required |
+| `network.allow` | Domain names code may reach; validated and lowercased as for `network="allow:..."`, duplicates dropped | list of names | deny |
+| `pool.size` | Fixed pool size | 1 to 128 | one of `size` and `max_size` is required |
+| `pool.max_size`, `min_size`, `low_water`, `refill_concurrency`, `idle_ttl` | Elastic pool, as for [`SandboxPool`](#sandboxpool); not combined with `size` | as for `SandboxPool` | `SandboxPool` defaults |
+| `pool.template_max_age` | Seconds before the template is replaced | > 0, at most one year | never |
+| `limits.vcpus` | Guest vCPUs | 1 to 32 | from `Settings` |
+| `limits.memory_mib` | Guest memory in MiB | 128 to 65536 | from `Settings` |
+| `files.inbound`, `files.outbound` | File transfer directions, as for [`FilePolicy`](#filepolicy) | bool | `false` |
+| `files.max_in_bytes`, `max_out_bytes`, `max_files` | Transfer limits | as for `FilePolicy` | `FilePolicy` defaults |
+| `service.default_timeout` | Run timeout when the caller gives none, in seconds | > 0, at most `max_timeout` | 30, or `max_timeout` if lower |
+| `service.max_timeout` | Largest run timeout a caller may ask for, in seconds | > 0, at most 86400 | 300 |
+| `service.max_code_bytes` | Largest code a caller may send | 1 to 1 MiB | 1 MiB |
+
+Without a `[files]` table, file transfer is off. With one, a key it leaves out takes the `FilePolicy` default, so `[files]` with only `inbound = true` allows inputs up to 8 MiB. `idle_ttl` cannot be set to "never" in a policy file; pass `idle_ttl=None` to `SandboxPool` for that.
+
 ## `Result`
 
 | Field | Meaning | Trust |
@@ -379,6 +446,53 @@ The trace is returned in `Result.trace`; v0.1 writes no trace file. `Result.trac
 `trace.complete` is `True` when the host saw every event for the run, and `False` when it knows some may be missing; the JSON form carries it as `"complete"`. Before the trace is collected, the host waits for DNS queries the VM had in flight to be answered, so their events are included.
 
 The schema is versioned; fields are only added within a major version. A trace written before `complete` existed reads as complete.
+
+## Trace export
+
+To store a run's trace and later prove it was not edited, truncated or reordered, export it as hash-chained JSON lines:
+
+```python
+from emberpool import export_jsonl, verify_jsonl
+
+text = export_jsonl(result.trace, run_id="run-42", key=secret)   # str, one JSON object per line
+...
+check = verify_jsonl(text, run_id="run-42", key=secret)
+if not check.ok:
+    raise RuntimeError(f"trace export failed verification: {check.reason}")
+```
+
+- `export_jsonl(trace, *, run_id, key=None) -> str`
+- `verify_jsonl(text, *, run_id, key=None) -> VerifyResult` with `ok`, `count` (events), `complete` (the trace's own flag) and `reason` (`"ok"` or a fixed failure reason such as `"broken chain"`, `"head mismatch"` or `"hmac mismatch"`).
+
+`run_id` is chosen by the caller and bound into every hash, so an export cannot be passed off as another run's. It is 1 to 128 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit. A `key` is 16 to 1024 bytes. An invalid `run_id` or `key` raises `ValueError` or `TypeError`; the exported text itself never makes `verify_jsonl` raise.
+
+Format `emberpool-trace-export/1`, separate from the trace's own schema. Every line is canonical JSON (sorted keys, no spaces, UTF-8, no NaN) and ends in a newline:
+
+```
+{"schema":"emberpool-trace-export/1"}
+{"event":{...},"hash":"<hex>","prev":"<hex>","seq":0}
+...
+{"complete":true,"count":N,"head":"<hex>","hmac":"<hex>","type":"end"}
+```
+
+Each `event` is the event as it appears in `Trace.to_json()`. With digests as raw 32-byte values:
+
+```
+prev_0   = sha256("emberpool-trace-v1" || run_id)
+hash_n   = sha256(prev_n || canonical({"seq": n, "run_id": run_id, "event": event_n}))
+prev_n+1 = hash_n
+head     = sha256(prev_N || canonical({"type": "end", "count": N, "complete": complete, "run_id": run_id}))
+hmac     = HMAC-SHA256(key, head)        only with a key
+```
+
+`head` is the last link, so it covers every event, its position, the count and the `complete` flag. An incomplete trace exports `"complete":false` and verifies as incomplete; that flag cannot be changed without breaking the head.
+
+What it proves:
+
+- **Without a key** the chain catches damage and edits by anyone who does not recompute it. Anyone can recompute it, so against a deliberate editor keep `head` somewhere they cannot reach, or use a key.
+- **With a key** an edit cannot be hidden without the key. If a key is given, the export must carry a matching `hmac`; if none is given, it must carry none.
+
+`verify_jsonl` treats its input as hostile: total size and line count are bounded, each line must be byte-for-byte canonical, duplicate keys and NaN are rejected, and each event must be a valid trace event. Only the host-recorded trace is exported; guest output never is.
 
 ## Behaviour callers can rely on
 

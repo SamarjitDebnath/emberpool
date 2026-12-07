@@ -23,7 +23,7 @@ async with SandboxPool(size=4, network="allow:pypi.org,files.pythonhosted.org") 
         print(event)
 ```
 
-> **Status: alpha (0.2.0).** v0.2 is implemented, and the full test suite passes on aarch64 and x86_64 under nested virtualization. Expect bugs: it has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
+> **Status: alpha (0.3.0).** v0.3 is implemented, and the full test suite passes on aarch64 and x86_64 under nested virtualization. Expect bugs: it has not been run on bare metal, and the API may change in any 0.x minor release (see the [changelog](https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md)). Performance targets are unmeasured; timings from the nested-virtualization development VM are not benchmarks.
 
 ## Why
 
@@ -50,6 +50,17 @@ Agents run code they wrote a moment ago, and sometimes code someone tricked them
 4. **Tear down.** The VM is killed, its namespace deleted, and the host's trace returned with the result.
 
 Networking is deny-by-default. When you allowlist domain names, emberpool's own DNS resolver answers only those names, and nftables on the host admits connections only to the addresses it returned. Every query and every verdict is logged.
+
+## Features
+
+- **One microVM per run**, jailed, with its own kernel and network namespace, destroyed afterwards.
+- **Warm pool**: a fixed `size`, or elastic between `min_size` and `max_size`, restored from a snapshot. The template is saved on disk and reused across restarts.
+- **Default-deny egress** with a domain-name allowlist, enforced by nftables on the host.
+- **Host-recorded trace** of every DNS query and connection verdict, with a hash-chained, optionally keyed export (`export_jsonl`, `verify_jsonl`) for audit storage.
+- **File transfer**, off by default: inputs pushed by the host, named outputs pulled by the host after the VM is killed, with size and SHA-256 recorded for each.
+- **Policy files**: allowlist, pool shape, limits and file transfer in one reviewed TOML file.
+- **Async and blocking APIs**: `SandboxPool` for asyncio, `SyncSandboxPool` for threads and scripts.
+- **MCP server and HTTP server** (optional extras) that put one pool behind `execute_python` or `POST /execute`.
 
 ## What you can trust in a `Result`
 
@@ -128,6 +139,68 @@ emberpool runs code; it does not call a model. Any agent, framework or script th
 
 [`examples/agent_tool.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/agent_tool.py) gives an agent a `run_python` tool backed by it: every call runs in a fresh, network-less microVM, and the host-recorded trace comes back with the output. It talks to the model through the OpenAI-compatible Chat Completions API, so the same file works with OpenAI, Gemini, Claude, local models through Ollama, and other compatible servers; the table at the top of the file shows the settings for each. It needs the `openai` package and runs as root like everything else.
 
+[`examples/code_loop.py`](https://github.com/SamarjitDebnath/emberpool/blob/main/examples/code_loop.py) is an LLM that writes, runs and fixes its own code: it asks a model for a script, runs it in a fresh sandbox, and feeds failures back until a run succeeds or a limit is hit. With `--server` it runs on a laptop (macOS or Windows included) against `emberpool serve` on the Linux host.
+
+### From synchronous code
+
+`SyncSandboxPool` takes the same arguments and returns the same `Result`, for scripts, notebooks and frameworks that call tools from worker threads. It runs the async pool on a private event loop thread; isolation is unchanged.
+
+```python
+from emberpool import SyncSandboxPool
+
+with SyncSandboxPool(size=2) as pool:
+    result = pool.run("print(1 + 1)", timeout=30)
+    print(result.stdout, result.trace.complete)
+```
+
+### Policy files
+
+A policy file keeps a deployment's allowlist, pool shape, guest limits, file transfer and request limits in one TOML file, so changes to them are reviewed like code. Parsing is strict: an unknown key or a value out of range is an error naming the key and line. The servers below are started from one; the library takes one too.
+
+```toml
+schema = 1
+
+[network]
+allow = ["pypi.org", "files.pythonhosted.org"]   # absent or empty: deny
+
+[pool]
+max_size = 8            # or a fixed `size = 4`
+min_size = 1
+
+[files]                 # absent: no file transfer
+inbound = true
+outbound = false
+
+[service]
+default_timeout = 30
+max_timeout = 300
+```
+
+```python
+from emberpool import Policy, SandboxPool
+
+policy = Policy.load("/etc/emberpool/policy.toml")
+async with SandboxPool(**policy.pool_kwargs(), settings=policy.settings()) as pool:
+    ...
+```
+
+Every key is listed in the [API reference](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md#policy-files).
+
+### MCP server and HTTP server
+
+Two optional servers put one pool behind a network interface, for agents and applications outside your Python process. Both are adapters: they add no isolation of their own, run one process with one pool, and take egress, files and limits only from the policy file, so a request can never widen them. Results label every field by who recorded it: `host` (evidence), `guest` (untrusted output) and `advisory`.
+
+```bash
+pip install 'emberpool[mcp]'      # MCP: tools execute_python and sandbox_status
+sudo emberpool mcp --policy /etc/emberpool/policy.toml                       # stdio
+sudo emberpool mcp --policy /etc/emberpool/policy.toml --transport http --token-file /etc/emberpool/mcp-token
+
+pip install 'emberpool[server]'   # HTTP: POST /execute, GET /health
+sudo emberpool serve --policy /etc/emberpool/policy.toml --token-file /etc/emberpool/token
+```
+
+Over HTTP both require a bearer token, bind `127.0.0.1` by default and speak plain HTTP: put a TLS-terminating proxy in front before exposing them. See [MCP server](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/25-mcp.md) and [HTTP server](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/26-http.md).
+
 ## Quick start from a checkout
 
 From the repository root on the Linux host:
@@ -178,8 +251,14 @@ Override paths on the command line, for example `make vm-test FC_DIR=/opt/fc`. `
 
 ```
 src/emberpool/
-  __init__.py        public API: SandboxPool, Sandbox, Result, Settings
+  __init__.py        public API: SandboxPool, SyncSandboxPool, Sandbox, Result, Settings, Policy, ...
   pool.py            warm pool, checkout, replacement, timeouts
+  sync.py            SyncSandboxPool, the blocking wrapper
+  policy.py          policy files
+  service.py         request checks and result shape shared by the servers
+  mcp/               MCP server (`emberpool mcp`, optional extra)
+  server/            HTTP server (`emberpool serve`, optional extra)
+  trace_export.py    hash-chained trace export and verification
   engine.py          Engine / NetPolicy / ExecClient protocols
   _firecracker.py    Firecracker engine (the only module that knows Firecracker)
   _jailer.py         jail setup
@@ -200,14 +279,17 @@ docs/                scope, setup, API, decisions, engineering rules
 - [Threat model](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/decisions/0001-threat-model.md): what emberpool defends against, what it does not, and why
 - [Scope](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/00-scope.md): what emberpool does and does not do, trust model, limitations
 - [Setup](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md): host, kernel, guest image, networking, firewall, and a [production checklist](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/10-setup.md#production-checklist)
-- [API](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md): `SandboxPool`, `Sandbox`, `Result`, `Settings`, trace format
+- [API](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/20-api.md): `SandboxPool`, `SyncSandboxPool`, `Sandbox`, `Result`, `Settings`, policy files, trace format and export
+- [MCP server](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/25-mcp.md): `emberpool mcp`, its tools, errors and limits
+- [HTTP server](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/26-http.md): `emberpool serve`, `POST /execute`, `GET /health`
 - [Decisions](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/30-decisions.md): design choices and what was rejected
 - [Engineering rules](https://github.com/SamarjitDebnath/emberpool/blob/main/docs/40-rules.md): the safety rules every change follows
 
 ## Known limitations
 
-- Single host, one fixed-size pool per host: a second pool on the same host refuses to start. This includes web servers that fork workers (`uvicorn --workers 4`, `gunicorn -w 4`): each worker starts its own pool and every worker after the first fails, so run a single worker; the pool is async and one process serves concurrent requests. No clustering or persistence between runs.
-- asyncio only; no blocking API in v0.1.
+- Single host, one pool per host: a second pool on the same host refuses to start. This includes web servers that fork workers (`uvicorn --workers 4`, `gunicorn -w 4`): each worker starts its own pool and every worker after the first fails, so run a single worker; the pool is async and one process serves concurrent requests. No clustering or persistence between runs.
+- `SyncSandboxPool` must not be called from a thread that is running an event loop; in async code use `SandboxPool`.
+- The MCP and HTTP servers are alpha: their commands, tool names and result shape may change in a 0.x minor release.
 - The file-change list shows end state only and misses files created and then deleted. It relies on the guest flushing its disk before replying, so code in the sandbox can hide changes from it.
 - Verified on aarch64 and x86_64, both only under nested virtualization; not yet on bare metal.
 
