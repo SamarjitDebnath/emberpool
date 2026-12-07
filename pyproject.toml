@@ -42,6 +42,12 @@ Issues = "https://github.com/SamarjitDebnath/emberpool/issues"
 Changelog = "https://github.com/SamarjitDebnath/emberpool/blob/main/CHANGELOG.md"
 Security = "https://github.com/SamarjitDebnath/emberpool/security/policy"
 
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.165.2",
+    "uvicorn>=0.55.0",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
