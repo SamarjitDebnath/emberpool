@@ -6,7 +6,7 @@ Related: [setup](10-setup.md) · [API](20-api.md) · [MCP server](25-mcp.md) · 
 
 ## Status
 
-Alpha. The library is implemented for v0.1 and runs end to end under nested virtualization on aarch64 and x86_64: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It is on PyPI but has not yet been run on bare metal. Any number marked `TARGET` is a goal, not a measurement.
+Alpha. The library is implemented for 0.3 and runs end to end under nested virtualization on aarch64 and x86_64: warm pool, jailed Firecracker restores, per-VM network namespaces, the host resolver and nftables policy, and the host-recorded trace. It is on PyPI but has not yet been run on bare metal. Any number marked `TARGET` is a goal, not a measurement.
 
 ## What it is
 
@@ -79,7 +79,7 @@ Known limits:
 ## Not in scope
 
 - Multi-host scheduling, clustering or persistence between runs. One host, one pool per prefix; the pool can be fixed-size or grow and shrink between limits.
-- Running without root. v0.1 must run as root on the host.
+- Running without root. emberpool must run as root on the host.
 - Long-lived or interactive sandboxes. A sandbox lives for one run.
 - Non-Linux hosts. Firecracker needs Linux with KVM. On a Mac, run inside a Linux VM with nested virtualization, for development only.
 - GPU access.

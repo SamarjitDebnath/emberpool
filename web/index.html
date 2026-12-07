@@ -347,7 +347,7 @@
     <div class="prompt"><b>root@host</b>:<em>~</em># pool.run(untrusted_code)</div>
     <h1>A disposable microVM for <span class="grad">every piece of code</span> your agent runs.</h1>
     <p class="lede">A Python library that hands out Firecracker microVMs from a warm pool, destroys each one after a single run, and records on the host what the code tried to do over the network.</p>
-    <span class="pill"><i></i>v0.2.0 · alpha · on PyPI · aarch64 + x86_64 linux</span>
+    <span class="pill"><i></i>v0.3.0 · alpha · on PyPI · aarch64 + x86_64 linux</span>
     <div class="actions">
       <a class="btn primary" href="https://github.com/SamarjitDebnath/emberpool">View on GitHub</a>
       <a class="btn ghost" href="https://github.com/SamarjitDebnath/emberpool/tree/main/docs">Read the docs</a>
@@ -421,7 +421,7 @@
       <div class="card no"><div class="head"><span class="ib r"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg></span><h3>Not a fit</h3></div>
         <ul>
           <li><strong>Long-lived or interactive sandboxes.</strong> One VM serves exactly one run.</li>
-          <li><strong>No root, or no KVM.</strong> v0.1 and 0.2 run as root on Linux with <code>/dev/kvm</code>.</li>
+          <li><strong>No root, or no KVM.</strong> emberpool runs as root on Linux with <code>/dev/kvm</code>.</li>
           <li><strong>Scaling across hosts.</strong> One host, one pool per prefix, and one process that owns it.</li>
           <li><strong>GPUs.</strong> The sandbox has no GPU access.</li>
           <li><strong>Trusting what the code prints.</strong> stdout and exit code can be forged; trust the host-recorded fields.</li>
@@ -531,7 +531,7 @@
   <section id="use" class="reveal">
     <div class="tag">how to use it</div>
     <h2>Four patterns cover most uses.</h2>
-    <p class="sub">All of these are the real 0.2 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
+    <p class="sub">All of these are the real 0.3 API. The process runs as root on the Linux host after <code>sudo emberpool setup</code>.</p>
     <div class="recipes">
       <div><h3><span class="ib c"><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg></span>Run code</h3><p>One fresh VM per call, destroyed afterwards. Check <code>error</code>, not <code>exit_code</code>.</p>
         <div class="term"><div class="bar"><i></i><i></i><i></i><span><svg class="i bpy" aria-hidden="true"><use href="#b-python"/></svg>run.py</span></div>

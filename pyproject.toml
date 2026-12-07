@@ -1,6 +1,6 @@
 [project]
 name = "emberpool"
-version = "0.2.0"
+version = "0.3.0"
 description = "Firecracker microVM sandboxes for AI agent code, with deny-by-default egress and a host-side audit trail that the sandboxed code cannot alter."
 readme = "README.md"
 # 3.12 is the lowest version the code and tests support: trace.py uses
